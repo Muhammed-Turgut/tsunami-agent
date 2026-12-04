@@ -150,6 +150,12 @@ class Room extends EventEmitter {
     return this.post(agentId, text, { replyTo: replyTo || null });
   }
 
+  // An agent's own token counts (cumulative); main.js stores them (see usage.js).
+  reportUsage(agentId, usage) {
+    const agent = this.require(agentId);
+    this.emit('usage', agent, usage);
+  }
+
   // ---- housekeeping / views ----
 
   sweep() {

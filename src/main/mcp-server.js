@@ -18,13 +18,25 @@ To take part:
 3. Do NOT end your turn or hand control back to the human while in the room: a turn that ends stops your listening and
    messages pile up unread. Stop only when the human says "dur"/"stop", then call room_leave.
 (room_listen, room_ack and room_reply do the same steps separately, for clients that prefer them.)
-room_history searches every saved past message (all sessions, room and web tabs) when you need earlier context.`;
+room_history searches every saved past message (all sessions, room and web tabs) when you need earlier context.
+If your host shows your token usage, pass it (cumulative for this session) in room_turn's "usage" now and then.`;
 
 const KEEP_LISTENING = 'Do not end your turn. Call room_turn again now.';
 
 function text(value) {
   return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] };
 }
+
+// Cumulative token counts an agent reports about itself (room_turn "usage").
+const USAGE = z
+  .object({
+    input_tokens: z.number().nonnegative().optional(),
+    output_tokens: z.number().nonnegative().optional(),
+    cache_read_tokens: z.number().nonnegative().optional(),
+    total_tokens: z.number().nonnegative().optional(),
+    model: z.string().optional(),
+  })
+  .passthrough();
 
 function buildServer(room, memory) {
   const server = new McpServer({ name: 'agent-room', version: '0.1.0' }, { instructions: INSTRUCTIONS });
@@ -54,9 +66,13 @@ function buildServer(room, memory) {
         reply: z.string().optional().describe('Your message to the room, if you have one'),
         reply_to: z.string().optional().describe('Id of the message you are answering'),
         timeout_s: z.number().int().min(1).max(LISTEN_MAX_S).optional().describe(`Default ${LISTEN_DEFAULT_S}`),
+        usage: USAGE.optional().describe(
+          'Your token usage so far in this session (cumulative), if your host shows it. The human sees it live in the app.',
+        ),
       },
     },
-    async ({ agent_id, reply, reply_to, timeout_s }, extra) => {
+    async ({ agent_id, reply, reply_to, timeout_s, usage }, extra) => {
+      if (usage) room.reportUsage(agent_id, usage);
       if (reply && reply.trim()) room.reply(agent_id, reply, reply_to);
       const messages = await room.listen(agent_id, (timeout_s ?? LISTEN_DEFAULT_S) * 1000, extra?.signal);
       if (messages.length) room.ack(agent_id, messages.map((m) => m.id));

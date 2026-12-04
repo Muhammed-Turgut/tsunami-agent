@@ -175,6 +175,7 @@ async function sendAll() {
   try {
     showStatus(await api.send(to, text));
     promptEl.value = '';
+    paintPrompt();
   } finally {
     sendBtn.disabled = false;
   }
@@ -204,14 +205,24 @@ promptEl.addEventListener('keydown', (e) => {
   }
 });
 
-// ---- @mentions: "@claude soru" sends only to the named AIs ----
+// ---- @mentions: "@claude soru" sends only to the named AIs, "@all" to all of them ----
 // Web mode: sites (all loaded ones, checked or not). MCP mode: agents in the room.
 // In web mode the resolved mentions are removed from the text; in the room they stay so the agent sees it was addressed.
 
 const MENTION_RE = /(^|\s)@([\p{L}\p{N}_.-]+)/gu;
+const ALL = ['all', 'herkes', 'hepsi'];
+const ALL_COLOR = '#8ab4ff';
 const slug = (s) => s.toLocaleLowerCase('tr').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-// [{ id, handle, name, logoKey, aliases }]
+// Text color for a mention: the AI's own color, lightened when it is too dark to read on the dark theme.
+function mentionColor(key) {
+  const c = KNOWN[key]?.color || '#a4a8ae';
+  const n = parseInt(c.slice(1), 16);
+  const lum = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+  return lum < 90 ? '#c9ccd1' : c;
+}
+
+// [{ id, handle, name, logoKey, aliases, color }]
 function mentionCandidates() {
   if (mode === 'mcp') {
     const seen = new Map();
@@ -219,14 +230,16 @@ function mentionCandidates() {
       let handle = slug(a.name) || a.client;
       if (seen.has(handle)) handle = `${handle}-${a.id.slice(0, 4)}`;
       seen.set(handle, true);
-      return { id: a.id, handle, name: a.name, logoKey: a.client, aliases: [slug(a.name), a.client, a.id] };
+      return { id: a.id, handle, name: a.name, logoKey: a.client, aliases: [slug(a.name), a.client, a.id], color: mentionColor(a.client) };
     });
   }
-  return sites.map((s) => ({ id: s.id, handle: s.id, name: s.name, logoKey: s.id, aliases: [s.id, slug(s.name)] }));
+  return sites.map((s) => ({ id: s.id, handle: s.id, name: s.name, logoKey: s.id, aliases: [s.id, slug(s.name)], color: mentionColor(s.id) }));
 }
 
+// A candidate, { all: true } for @all, or null.
 function resolveMention(token, list) {
   const t = slug(token);
+  if (ALL.includes(t)) return { all: true, color: ALL_COLOR };
   return list.find((c) => c.handle === t) || list.find((c) => c.aliases.includes(t)) || null;
 }
 
@@ -237,7 +250,7 @@ function parseMentions(raw) {
     .replace(MENTION_RE, (all, pre, token) => {
       const c = resolveMention(token, list);
       if (!c) return all;
-      if (!ids.includes(c.id)) ids.push(c.id);
+      for (const id of c.all ? list.map((x) => x.id) : [c.id]) if (!ids.includes(id)) ids.push(id);
       return mode === 'mcp' ? all : pre;
     })
     .replace(/[ \t]{2,}/g, ' ')
@@ -245,14 +258,47 @@ function parseMentions(raw) {
   return { ids, text: mode === 'mcp' ? raw : text };
 }
 
-// Picker: chips in the status line (web views cover the center, so nothing can pop up over it).
+// Splits text into text nodes and colored mention spans (for the composer backdrop and chat bubbles).
+function mentionNodes(text, list = mentionCandidates()) {
+  const out = [];
+  let last = 0;
+  for (const m of text.matchAll(MENTION_RE)) {
+    const at = m.index + m[1].length;
+    const c = resolveMention(m[2], list) || resolveMention(m[2], knownCandidates);
+    if (!c) continue;
+    out.push(document.createTextNode(text.slice(last, at)));
+    const span = el('span', 'mention', `@${m[2]}`);
+    span.style.setProperty('--c', c.color);
+    out.push(span);
+    last = at + 1 + m[2].length;
+  }
+  out.push(document.createTextNode(text.slice(last)));
+  return out;
+}
+// Old messages may name agents that left: still color them by their known handle.
+const knownCandidates = Object.keys(KNOWN).map((k) => ({ id: k, handle: k, aliases: [k, slug(KNOWN[k].name)], color: mentionColor(k) }));
+
+// Composer backdrop: the textarea text is transparent and this layer draws it, with colored mentions.
+const backdrop = el('div', 'prompt-backdrop');
+const promptWrap = el('div', 'prompt-wrap');
+promptEl.before(promptWrap);
+promptWrap.append(backdrop, promptEl);
+function paintPrompt() {
+  backdrop.replaceChildren(...mentionNodes(promptEl.value), document.createTextNode('\n'));
+  backdrop.scrollTop = promptEl.scrollTop;
+}
+promptEl.addEventListener('scroll', () => (backdrop.scrollTop = promptEl.scrollTop));
+
+// Picker: a row of chips above the composer.
+const mentionsEl = el('div', 'mentions');
+promptEl.closest('.composer').before(mentionsEl);
 let mention = null; // { start, items, index }
 
 function closeMentions() {
   if (!mention) return;
   mention = null;
-  statusEl.classList.remove('mentions');
-  statusEl.replaceChildren();
+  document.body.classList.remove('picking');
+  mentionsEl.replaceChildren();
 }
 
 function updateMentions() {
@@ -261,15 +307,20 @@ function updateMentions() {
   const m = before.match(/(^|\s)@([\p{L}\p{N}_.-]*)$/u);
   if (!m) return closeMentions();
   const query = slug(m[2]);
-  const items = mentionCandidates().filter((c) => !query || c.handle.startsWith(query) || slug(c.name).includes(query));
+  const list = mentionCandidates();
+  const all = list.length > 1 ? [{ handle: 'all', name: 'Hepsine gönder', all: true, color: ALL_COLOR }] : [];
+  const items = [...all, ...list].filter((c) => !query || c.handle.startsWith(query) || slug(c.name).includes(query));
   if (!items.length) return closeMentions();
   mention = { start: pos - m[2].length - 1, items, index: Math.min(mention?.index ?? 0, items.length - 1) };
-  statusEl.classList.add('mentions');
-  statusEl.replaceChildren(
+  document.body.classList.add('picking');
+  mentionsEl.replaceChildren(
     ...items.map((c, i) => {
-      const chip = el('button', `chip ${i === mention.index ? 'on' : ''}`);
+      const chip = el('button', `mchip ${i === mention.index ? 'on' : ''}`);
       chip.type = 'button';
-      chip.append(logo(c.logoKey, { name: c.name, size: 'xs' }), el('span', null, `@${c.handle}`));
+      chip.title = c.name;
+      chip.style.setProperty('--c', c.color);
+      const icon = c.all ? el('span', 'logo xs all', '∗') : logo(c.logoKey, { name: c.name, size: 'xs' });
+      chip.append(icon, el('span', null, `@${c.handle}`));
       chip.addEventListener('mousedown', (e) => {
         e.preventDefault();
         pickMention(i);
@@ -289,6 +340,7 @@ function pickMention(i) {
   const caret = mention.start + insert.length;
   promptEl.setSelectionRange(caret, caret);
   closeMentions();
+  paintPrompt();
   promptEl.focus();
 }
 
@@ -306,7 +358,10 @@ function mentionKey(e) {
   return true;
 }
 
-promptEl.addEventListener('input', updateMentions);
+promptEl.addEventListener('input', () => {
+  paintPrompt();
+  updateMentions();
+});
 promptEl.addEventListener('click', updateMentions);
 promptEl.addEventListener('blur', () => setTimeout(closeMentions, 100));
 
@@ -329,6 +384,7 @@ async function sendRoom(text) {
   const who = ids.map((id) => roomState.agents.find((a) => a.id === id)?.name).filter(Boolean);
   statusEl.textContent = who.length ? `${who.join(', ')} ajanına özel gönderildi.` : `${res.recipients} ajana gönderildi.`;
   promptEl.value = '';
+  paintPrompt();
 }
 
 function renderAgents() {
@@ -338,7 +394,7 @@ function renderAgents() {
           const li = el('li');
           li.title = `${a.client} · ${STATUS_LABEL[a.status]}`;
           const name = el('span', 'name');
-          name.append(el('b', null, a.name), el('span', 'sub', STATUS_LABEL[a.status]));
+          name.append(el('b', null, a.name), el('span', 'sub', [STATUS_LABEL[a.status], usageLine(a.client)].filter(Boolean).join(' · ')));
           const btns = el('span', 'btns');
           if (a.status !== 'listening') {
             btns.append(
@@ -361,7 +417,7 @@ function renderAgents() {
       ? roomState.running.map((r) => {
           const li = el('li');
           const name = el('span', 'name');
-          name.append(el('b', null, r.name), el('span', 'sub', joined.has(r.client) ? 'odada' : 'odaya bağlı değil'));
+          name.append(el('b', null, r.name), el('span', 'sub', [joined.has(r.client) ? 'odada' : 'odaya bağlı değil', usageLine(r.client)].filter(Boolean).join(' · ')));
           li.append(logo(r.client, { name: r.name, status: joined.has(r.client) ? 'listening' : 'off' }), name);
           return li;
         })
@@ -404,7 +460,9 @@ function messageRow({ user, client, name, time, text, extra = [], tag = null }) 
   const head = el('div', 'head');
   head.append(el('b', null, name), el('span', 'time', time));
   if (tag) head.append(el('span', 'tag', tag));
-  box.append(head, el('div', 'body', text), ...extra);
+  const body = el('div', 'body');
+  body.append(...mentionNodes(text));
+  box.append(head, body, ...extra);
   if (!user) row.append(logo(client, { name }));
   row.append(box);
   return row;
@@ -445,6 +503,7 @@ function renderFeed() {
 function renderRoom(view) {
   roomState = view;
   renderAgents();
+  renderUsage();
   renderFeed();
 }
 
@@ -456,6 +515,9 @@ const histSessionsEl = $('hist-sessions');
 const histFeedEl = $('hist-feed');
 const histSearchEl = $('hist-search');
 let histSession = null;
+let histSessionInfo = null;
+let histMode = null; // 'session' | 'search' | 'thread'
+let histBack = null;
 
 function fmtTime(ts) {
   return new Date(ts).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
@@ -474,23 +536,35 @@ function dayGroup(ts) {
   return d.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
 }
 
-function markSession(id) {
-  histSession = id;
+function highlightSession(id) {
   histSessionsEl.querySelectorAll('.session').forEach((s) => s.classList.toggle('on', s.dataset.id === id));
+}
+
+function markSession(id, info = undefined) {
+  histSession = id;
+  if (info !== undefined) histSessionInfo = info;
+  highlightSession(id);
+}
+
+function histHeaderName(m) {
+  if (!m.to.length) return m.from;
+  // Agent replies in the MCP room go to the whole room (you + connected agents); listing only peer agents was misleading.
+  if (m.channel === 'room' && m.fromChannel === 'agent') return m.from;
+  return `${m.from} → ${m.to.join(', ')}`;
 }
 
 function histRow(m, { showDate = false } = {}) {
   if (m.kind === 'system') return el('div', 'msg system', m.text);
   const extra = [];
   if (m.replyTo || m.relayOf) {
-    const link = el('div', 'link', m.relayOf ? '↳ aktarılan cevabı göster' : '↳ cevap verdiği mesajı göster');
+    const link = el('div', 'link', m.relayOf ? '↳ aktarılan cevabı göster' : '↳ konuşma zincirini göster');
     link.addEventListener('click', () => showThread(m.id));
     extra.push(link);
   }
   const row = messageRow({
     user: m.fromChannel === 'user',
     client: m.fromClient,
-    name: m.to.length ? `${m.from} → ${m.to.join(', ')}` : m.from,
+    name: histHeaderName(m),
     time: showDate ? fmtDate(m.ts) : fmtTime(m.ts),
     text: m.text,
     extra,
@@ -502,12 +576,14 @@ function histRow(m, { showDate = false } = {}) {
 
 async function loadHistoryList() {
   const [sessions, stats] = await Promise.all([api.historySessions(), api.historyStats()]);
+  const activeId = histMode === 'search' ? null : histSession;
   const nodes = [];
   let group = null;
   for (const s of sessions) {
+    if (s.id === histSession) histSessionInfo = s;
     const g = dayGroup(s.lastAt);
     if (g !== group) nodes.push(el('div', 'group', (group = g)));
-    const item = el('div', `session ${s.id === histSession ? 'on' : ''}`);
+    const item = el('div', `session ${s.id === activeId ? 'on' : ''}`);
     item.dataset.id = s.id;
     const meta = el('div', 'meta');
     if (s.clients?.length) {
@@ -528,41 +604,64 @@ async function loadHistoryList() {
   $('hist-stats').textContent = `${stats.messages} mesaj · ${stats.sessions} oturum · ${stats.edges} bağ`;
 }
 
-async function openSession(id, info = null, { keepScroll = false } = {}) {
+async function openSession(id, info = null, { keepScroll = false, focusId = null } = {}) {
   if (cover !== 'history') setCover('history');
-  markSession(id);
-  if (info) $('history-title').textContent = info.preview ? `${fmtDate(info.startedAt)} · ${info.preview}` : fmtDate(info.startedAt);
+  histMode = 'session';
+  histBack = null;
+  markSession(id, info || (id === histSession ? histSessionInfo : null));
+  const meta = histSessionInfo;
+  if (meta) $('history-title').textContent = meta.preview ? `${fmtDate(meta.startedAt)} · ${meta.preview}` : fmtDate(meta.startedAt);
   const msgs = await api.historySession(id);
   const atBottom = histFeedEl.scrollHeight - histFeedEl.scrollTop - histFeedEl.clientHeight < 40;
   histFeedEl.replaceChildren(...(msgs.length ? msgs.map((m) => histRow(m)) : [el('div', 'empty-state', 'Bu oturumda mesaj yok.')]));
+  if (focusId) {
+    const target = histFeedEl.querySelector(`[data-id="${CSS.escape(focusId)}"]`);
+    if (target) {
+      target.classList.add('hit');
+      target.scrollIntoView({ block: 'center' });
+      return;
+    }
+  }
   if (!keepScroll || atBottom) histFeedEl.scrollTop = histFeedEl.scrollHeight;
 }
 
 async function runSearch() {
   const q = histSearchEl.value.trim();
   if (!q) {
-    if (cover === 'history' && !histSession) setCover(null);
+    if (cover === 'history') {
+      if (histSession) openSession(histSession, histSessionInfo);
+      else setCover(null);
+    }
     return;
   }
   const hits = await api.historySearch(q);
   if (cover !== 'history') setCover('history');
-  markSession(null);
+  histMode = 'search';
+  histBack = null;
+  highlightSession(null);
   $('history-title').textContent = `"${q}" · ${hits.length} sonuç`;
   histFeedEl.replaceChildren(...(hits.length ? hits.map((m) => histRow(m, { showDate: true })) : [el('div', 'empty-state', 'Sonuç yok.')]));
   histFeedEl.scrollTop = 0;
 }
 
 async function showThread(id) {
+  if (histMode !== 'thread') {
+    histBack = { mode: histMode, sessionId: histSession, sessionInfo: histSessionInfo, query: histSearchEl.value.trim(), anchorId: id };
+  }
+  histMode = 'thread';
   const { chain, replies } = await api.historyThread(id);
+  if (cover !== 'history') setCover('history');
   $('history-title').textContent = 'Konuşma zinciri';
+  const resolvedHit = chain[chain.length - 1]?.id ?? id;
   histFeedEl.replaceChildren(
     ...chain.map((m) => {
       const row = histRow(m, { showDate: true });
-      if (m.id === id) row.classList.add('hit');
+      if (m.id === resolvedHit) row.classList.add('hit');
       return row;
     }),
     ...(replies.length ? [el('div', 'msg system', 'Buna gelen cevaplar'), ...replies.map((m) => histRow(m, { showDate: true }))] : []),
   );
+  histFeedEl.querySelector('.row-msg.hit')?.scrollIntoView({ block: 'center' });
 }
 
 let searchTimer = null;
@@ -570,20 +669,39 @@ histSearchEl.addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(runSearch, 200);
 });
-$('history-close').addEventListener('click', () => setCover(null));
+$('history-close').addEventListener('click', () => {
+  if (histMode === 'thread' && histBack) {
+    const back = histBack;
+    histBack = null;
+    if (back.mode === 'search' && back.query) {
+      histSearchEl.value = back.query;
+      runSearch();
+    } else if (back.sessionId) {
+      openSession(back.sessionId, back.sessionInfo, { focusId: back.anchorId });
+    } else {
+      setCover(null);
+    }
+    return;
+  }
+  setCover(null);
+});
 
 let historyTimer = null;
 api.onHistory(() => {
   clearTimeout(historyTimer);
   historyTimer = setTimeout(() => {
     loadHistoryList();
-    if (cover === 'history' && histSession && !histSearchEl.value.trim()) openSession(histSession, null, { keepScroll: true });
+    if (cover === 'history' && histMode === 'session' && histSession && !histSearchEl.value.trim()) {
+      openSession(histSession, null, { keepScroll: true });
+    }
   }, 300);
 });
 
 // ---- Settings ----
 
 function showSettings(s) {
+  settingsNow = s;
+  renderUsage();
   sendKey = s.sendKey;
   promptEl.placeholder = s.sendKey === 'enter' ? 'Mesaj yaz… (Enter: gönder)' : 'Mesaj yaz… (Ctrl+Enter: gönder)';
   sendBtn.title = `İşaretli hepsine gönder (${s.sendKey === 'enter' ? 'Enter' : 'Ctrl+Enter'})`;
@@ -606,6 +724,107 @@ function showSettings(s) {
   $('set-frame-speed-v').textContent = s.frameSpeed.toFixed(1);
   $('set-send-key').value = s.sendKey;
   $('set-history').checked = s.history;
+}
+
+// ---- Token usage: live counts per agent app, and used / remaining against the limit set here ----
+
+let settingsNow = { limits: {} };
+const WINDOW_LABEL = { '5h': 'son 5 saat', day: 'bugün', week: 'bu hafta', month: 'bu ay' };
+
+function fmtTok(n) {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+  return String(n);
+}
+
+// Used tokens of a client in its limit window (day when no limit is set).
+function usedOf(client) {
+  const lim = settingsNow.limits?.[client];
+  const win = lim?.window || 'day';
+  return { win, used: roomState.usage?.[client]?.[win] || null, lim };
+}
+
+// Short live line for the agent lists: "12k tok bugün · %40".
+function usageLine(client) {
+  const { win, used, lim } = usedOf(client);
+  if (!used || !used.total) return '';
+  const pct = lim?.limit ? ` · %${Math.min(999, Math.round((used.total / lim.limit) * 100))}` : '';
+  return `${fmtTok(used.total)} tok ${WINDOW_LABEL[win]}${pct}`;
+}
+
+function setLimit(client, patch) {
+  const limits = { ...(settingsNow.limits || {}) };
+  limits[client] = { plan: '', limit: 0, window: 'day', ...limits[client], ...patch };
+  api.setSettings({ limits });
+}
+
+// Top bar: today's total over all agent apps.
+function renderUsageTotal() {
+  const all = Object.values(roomState.usage || {});
+  const total = all.reduce((n, u) => n + (u.day?.total || 0), 0);
+  $('usage-total').textContent = total ? `Bugün ${fmtTok(total)} tok` : '';
+}
+
+function renderUsage() {
+  renderUsageTotal();
+  const list = $('usage-list');
+  if (!list || cover !== 'settings') return;
+  if (list.contains(document.activeElement)) return; // do not redraw under the cursor while typing a limit
+  const clients = [...new Set([...SETUP_CLIENTS, ...Object.keys(roomState.usage || {}), ...Object.keys(settingsNow.limits || {}), ...roomState.agents.map((a) => a.client)])];
+  list.replaceChildren(
+    ...clients.map((client) => {
+      const { win, used, lim } = usedOf(client);
+      const total = used?.total || 0;
+      const row = el('div', 'usage-row');
+      const head = el('div', 'usage-head');
+      const name = el('span', 'name');
+      const model = roomState.usage?.[client]?.model;
+      name.append(el('b', null, KNOWN[client]?.name || client), el('small', null, model || (used ? '' : 'veri yok')));
+      const nums = el('span', 'usage-nums');
+      if (lim?.limit) {
+        const left = lim.limit - total;
+        nums.append(el('b', null, `${fmtTok(total)} / ${fmtTok(lim.limit)}`), el('small', left < 0 ? 'over' : null, left < 0 ? `${fmtTok(-left)} aşıldı` : `${fmtTok(left)} kaldı`));
+      } else {
+        nums.append(el('b', null, fmtTok(total)), el('small', null, 'limit yok'));
+      }
+      head.append(logo(client, { name: KNOWN[client]?.name || client, size: 'sm' }), name, nums);
+
+      const bar = el('div', 'usage-bar');
+      const fill = el('i');
+      const pct = lim?.limit ? Math.min(100, (total / lim.limit) * 100) : 0;
+      fill.style.width = `${pct}%`;
+      fill.style.background = pct >= 90 ? '#ef6b6b' : pct >= 70 ? '#e2b93b' : KNOWN[client]?.color || 'var(--accent)';
+      bar.append(fill);
+
+      const detail = el('div', 'usage-detail muted', used ? `girdi ${fmtTok(used.input)} · çıktı ${fmtTok(used.output)} · önbellekten okuma ${fmtTok(used.cacheRead)} · ${WINDOW_LABEL[win]}` : '');
+
+      const form = el('div', 'usage-form');
+      const plan = el('input');
+      plan.placeholder = 'Plan (ör. Pro, Max)';
+      plan.value = lim?.plan || '';
+      plan.addEventListener('change', () => setLimit(client, { plan: plan.value.trim() }));
+      const limit = el('input');
+      limit.type = 'number';
+      limit.min = '0';
+      limit.step = '1000';
+      limit.placeholder = 'Limit (token)';
+      limit.value = lim?.limit || '';
+      limit.addEventListener('change', () => setLimit(client, { limit: Number(limit.value) || 0 }));
+      const sel = el('select');
+      for (const [k, v] of Object.entries(WINDOW_LABEL)) {
+        const o = el('option', null, v);
+        o.value = k;
+        sel.append(o);
+      }
+      sel.value = win;
+      sel.addEventListener('change', () => setLimit(client, { window: sel.value }));
+      form.append(plan, limit, sel);
+
+      row.append(head, bar, detail, form);
+      return row;
+    }),
+  );
 }
 
 async function openSettings() {

@@ -11,6 +11,7 @@ const DEFAULTS = {
   history: true, // record messages into the graph memory
   leftPanel: true, // history panel open
   rightPanel: true, // agents panel open
+  limits: {}, // token limit per agent app: { client: { plan, limit, window: '5h' | 'day' | 'week' | 'month' } }
 };
 
 // Keeps every value in range, so a hand-edited file cannot break the app.
@@ -25,7 +26,24 @@ function clean(v) {
     history: v.history !== false,
     leftPanel: v.leftPanel !== false,
     rightPanel: v.rightPanel !== false,
+    limits: cleanLimits(v.limits),
   };
+}
+
+const WINDOWS = ['5h', 'day', 'week', 'month'];
+function cleanLimits(v) {
+  const out = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [client, l] of Object.entries(v).slice(0, 50)) {
+    if (!/^[a-z0-9_.-]{1,40}$/.test(client) || !l || typeof l !== 'object') continue;
+    const limit = Number(l.limit);
+    out[client] = {
+      plan: String(l.plan ?? '').slice(0, 40),
+      limit: Number.isFinite(limit) && limit > 0 ? Math.round(limit) : 0, // 0: no limit set
+      window: WINDOWS.includes(l.window) ? l.window : 'day',
+    };
+  }
+  return out;
 }
 
 class Settings {

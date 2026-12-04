@@ -9,6 +9,7 @@ const { Settings } = require('./settings');
 const { startMcpServer, DEFAULT_PORT } = require('./mcp-server');
 const discover = require('./discover');
 const setup = require('./setup');
+const { Usage } = require('./usage');
 
 // GNOME on Wayland restricts always-on-top and click-through windows, so run through XWayland.
 app.commandLine.appendSwitch('ozone-platform', 'x11');
@@ -29,6 +30,7 @@ let webTargets = [];
 const room = new Room();
 let memory = null; // created when the app is ready (needs the userData path)
 let settings = null; // same
+let usage = null; // same
 let centerCovered = false;
 const PORT = Number(process.env.AGENT_ROOM_PORT) || DEFAULT_PORT;
 let mcpUrl = null;
@@ -74,12 +76,14 @@ function recordRoomMessage(msg, { sender, recipients }) {
     msg.from === 'user' ? USER
     : msg.kind === 'system' ? { channel: 'system', name: 'sistem' }
     : { channel: 'agent', name: sender?.name ?? msg.fromName, client: sender?.client };
+  const agentRecipients = recipients.filter(Boolean).map((a) => ({ channel: 'agent', name: a.name, client: a.client }));
+  const to = msg.kind === 'chat' && msg.from !== 'user' ? [USER, ...agentRecipients] : agentRecipients;
   memory.record({
     ref: msg.id,
     channel: 'room',
     kind: msg.kind,
     from,
-    to: recipients.filter(Boolean).map((a) => ({ channel: 'agent', name: a.name, client: a.client })),
+    to,
     text: msg.text,
     ts: msg.ts,
     replyToRef: msg.replyTo,
@@ -96,7 +100,7 @@ function updateActive() {
 }
 
 function roomView() {
-  return { ...room.snapshot(), running, mcpUrl, mcpError };
+  return { ...room.snapshot(), running, mcpUrl, mcpError, usage: usage ? usage.summary() : {} };
 }
 
 let pushTimer = null;
@@ -283,6 +287,9 @@ app.whenReady().then(() => {
   if (!gotLock) return;
   settings = new Settings(app.getPath('userData'));
   memory = new Memory(path.join(app.getPath('userData'), 'memory'));
+  usage = new Usage(app.getPath('userData'));
+  room.on('usage', (agent, u) => usage.report(agent, u) && pushRoom());
+  setInterval(pushRoom, 10_000).unref(); // Claude Code transcripts grow without room events
   room.on('message', recordRoomMessage);
   control = createControl();
   web = new WebMode(control);
