@@ -504,6 +504,7 @@ function renderRoom(view) {
   roomState = view;
   renderAgents();
   renderUsage();
+  if (!$('resume-card').hidden) renderResumeTo();
   renderFeed();
 }
 
@@ -637,6 +638,7 @@ async function runSearch() {
   const hits = await api.historySearch(q);
   if (cover !== 'history') setCover('history');
   histMode = 'search';
+  closeResume();
   histBack = null;
   highlightSession(null);
   $('history-title').textContent = `"${q}" · ${hits.length} sonuç`;
@@ -649,6 +651,7 @@ async function showThread(id) {
     histBack = { mode: histMode, sessionId: histSession, sessionInfo: histSessionInfo, query: histSearchEl.value.trim(), anchorId: id };
   }
   histMode = 'thread';
+  closeResume();
   const { chain, replies } = await api.historyThread(id);
   if (cover !== 'history') setCover('history');
   $('history-title').textContent = 'Konuşma zinciri';
@@ -697,6 +700,88 @@ api.onHistory(() => {
   }, 300);
 });
 
+// ---- Resume a past session: preview the clean Markdown context, the human edits / confirms, then it goes to the room ----
+
+const resume = { to: new Set(), sessionId: null };
+
+function closeResume() {
+  $('resume-card').hidden = true;
+  resume.sessionId = null;
+}
+
+async function loadResume() {
+  const last = Number($('resume-scope').value);
+  $('resume-info').textContent = 'hazırlanıyor…';
+  try {
+    const ctx = await api.historyContext(resume.sessionId, last);
+    $('resume-text').value = ctx.markdown;
+    showResumeInfo(ctx);
+  } catch (e) {
+    $('resume-text').value = '';
+    $('resume-info').textContent = String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  }
+}
+
+function showResumeInfo(ctx) {
+  const chars = $('resume-text').value.length;
+  const parts = ctx ? [`${ctx.messages}/${ctx.total} mesaj`] : [];
+  parts.push(`~${fmtTok(Math.ceil(chars / 4))} token`);
+  $('resume-info').textContent = parts.join(' · ');
+}
+
+function renderResumeTo() {
+  const agents = roomState.agents;
+  $('resume-to').replaceChildren(
+    ...(agents.length
+      ? agents.map((a) => {
+          const chip = el('button', `mchip ${resume.to.has(a.id) ? 'on' : 'off'}`);
+          chip.type = 'button';
+          chip.style.setProperty('--c', mentionColor(a.client));
+          chip.append(logo(a.client, { name: a.name, size: 'xs' }), el('span', null, a.name));
+          chip.addEventListener('click', () => {
+            resume.to.has(a.id) ? resume.to.delete(a.id) : resume.to.add(a.id);
+            renderResumeTo();
+          });
+          return chip;
+        })
+      : [el('span', 'muted', 'Odada ajan yok: önce MCP modunda bir ajan bağla.')]),
+  );
+}
+
+$('hist-resume').addEventListener('click', () => {
+  if (histMode !== 'session' || !histSession) {
+    statusEl.textContent = 'Önce sol panelden bir oturum aç.';
+    return;
+  }
+  resume.sessionId = histSession;
+  resume.to = new Set(roomState.agents.map((a) => a.id)); // default: everyone in the room
+  $('resume-card').hidden = false;
+  renderResumeTo();
+  loadResume();
+});
+$('resume-scope').addEventListener('change', loadResume);
+$('resume-text').addEventListener('input', () => showResumeInfo(null));
+$('resume-cancel').addEventListener('click', closeResume);
+$('resume-export').addEventListener('click', async () => {
+  const file = await api.historyExport($('resume-text').value, `quorum-${fmtDate(histSessionInfo?.startedAt || Date.now())}`);
+  if (file) statusEl.textContent = `Kaydedildi: ${file}`;
+});
+$('resume-send').addEventListener('click', async () => {
+  const text = $('resume-text').value.trim();
+  const to = [...resume.to].filter((id) => roomState.agents.some((a) => a.id === id));
+  if (!text) return;
+  if (!to.length) {
+    statusEl.textContent = 'Bağlamı gönderecek ajan seç.';
+    return;
+  }
+  const res = await api.historyResume(text, to, resume.sessionId);
+  closeResume();
+  setCover(null);
+  setMode('mcp');
+  statusEl.textContent = `Bağlam ${res.recipients} ajana gönderildi. Sohbete devam edebilirsin.`;
+  promptEl.focus();
+});
+
 // ---- Settings ----
 
 function showSettings(s) {
@@ -724,6 +809,9 @@ function showSettings(s) {
   $('set-frame-speed-v').textContent = s.frameSpeed.toFixed(1);
   $('set-send-key').value = s.sendKey;
   $('set-history').checked = s.history;
+  $('set-screenshots').checked = s.screenshots;
+  $('set-screenshot-web').checked = s.screenshotWeb;
+  $('set-screenshot-web').disabled = !s.screenshots;
 }
 
 // ---- Token usage: live counts per agent app, and used / remaining against the limit set here ----
@@ -845,6 +933,8 @@ bind('set-frame-width', 'input', (e) => ({ frameWidth: Number(e.value) }));
 bind('set-frame-speed', 'input', (e) => ({ frameSpeed: Number(e.value) }));
 bind('set-send-key', 'change', (e) => ({ sendKey: e.value }));
 bind('set-history', 'change', (e) => ({ history: e.checked }));
+bind('set-screenshots', 'change', (e) => ({ screenshots: e.checked }));
+bind('set-screenshot-web', 'change', (e) => ({ screenshotWeb: e.checked }));
 $('set-open-folder').addEventListener('click', () => api.openDataFolder());
 
 api.onSettings(showSettings);

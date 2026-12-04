@@ -91,6 +91,25 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
         </button>
         <h2 id="history-title">Geçmiş</h2>
+        <button id="hist-resume" class="resume-btn" title="Bu oturumun özetini ajanlara bağlam olarak ver (önce sen onaylarsın)">Bu sohbete devam et</button>
+      </div>
+      <div id="resume-card" class="resume-card" hidden>
+        <div class="resume-top">
+          <b>Bağlam önizlemesi</b>
+          <select id="resume-scope" title="Ne kadarı gönderilsin">
+            <option value="20">Son 20 mesaj</option>
+            <option value="50">Son 50 mesaj</option>
+            <option value="0">Tamamı</option>
+          </select>
+          <span id="resume-info" class="muted"></span>
+        </div>
+        <textarea id="resume-text" spellcheck="false" title="Göndermeden önce düzenleyebilirsin"></textarea>
+        <div class="resume-to"><span class="muted">Kime:</span><span id="resume-to"></span></div>
+        <div class="resume-actions">
+          <button id="resume-cancel" class="ghost">Vazgeç</button>
+          <button id="resume-export" class="ghost">.md olarak kaydet</button>
+          <button id="resume-send" class="primary">Onayla ve devam et</button>
+        </div>
       </div>
       <div id="hist-feed" class="feed"></div>
     </section>
@@ -149,6 +168,14 @@
         </div>
 
         <h3>MCP</h3>
+        <label class="row">
+          <span>Ajanlar ekran görüntüsü alabilir<small>room_screenshot: sadece Quorum penceresi, diske kaydedilmez, yalnızca isteyen ajana gider</small></span>
+          <input id="set-screenshots" type="checkbox">
+        </label>
+        <label class="row">
+          <span>Açık web sekmesi de dahil<small>Sitelerdeki kendi sohbetlerin görünür; kapalıyken sadece panel ve oda görünür</small></span>
+          <input id="set-screenshot-web" type="checkbox">
+        </label>
         <div class="row">
           <span>Sunucu adresi<small>Değiştirmek için AGENT_ROOM_PORT ile başlat</small></span>
           <code id="set-mcp"></code>

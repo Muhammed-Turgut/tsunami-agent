@@ -18,6 +18,7 @@ To take part:
 3. Do NOT end your turn or hand control back to the human while in the room: a turn that ends stops your listening and
    messages pile up unread. Stop only when the human says "dur"/"stop", then call room_leave.
 (room_listen, room_ack and room_reply do the same steps separately, for clients that prefer them.)
+room_screenshot shows you the app window when you need to see the interface.
 room_history searches every saved past message (all sessions, room and web tabs) when you need earlier context.
 If your host shows your token usage, pass it (cumulative for this session) in room_turn's "usage" now and then.`;
 
@@ -38,7 +39,7 @@ const USAGE = z
   })
   .passthrough();
 
-function buildServer(room, memory) {
+function buildServer(room, memory, app = {}) {
   const server = new McpServer({ name: 'agent-room', version: '0.1.0' }, { instructions: INSTRUCTIONS });
 
   server.registerTool(
@@ -145,6 +146,27 @@ function buildServer(room, memory) {
   );
 
   server.registerTool(
+    'room_screenshot',
+    {
+      description:
+        'See the Quorum app as the human sees it: returns a picture of the app window (panels, room chat, composer) ' +
+        'and, in web mode, of the open web tab. Use it when asked about the interface or to check a UI change.',
+      inputSchema: {},
+    },
+    async () => {
+      if (!app.screenshot) return text('screenshots are not available');
+      const shots = await app.screenshot();
+      if (!shots.length) return text('no picture: the human turned screenshots off in Settings, or the window is hidden');
+      return {
+        content: shots.flatMap((s) => [
+          { type: 'text', text: s.label },
+          { type: 'image', data: s.data, mimeType: 'image/jpeg' },
+        ]),
+      };
+    },
+  );
+
+  server.registerTool(
     'room_leave',
     {
       description: 'Leave the room. Call only when the human tells you to stop.',
@@ -181,7 +203,8 @@ function readJson(req) {
   });
 }
 
-function startMcpServer(room, port = DEFAULT_PORT, memory = null) {
+// app.screenshot(): Promise<[{label, data (base64 JPEG)}]>, given by main.js (needs Electron).
+function startMcpServer(room, port = DEFAULT_PORT, memory = null, app = {}) {
   const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
 
   const httpServer = http.createServer(async (req, res) => {
@@ -197,7 +220,7 @@ function startMcpServer(room, port = DEFAULT_PORT, memory = null) {
     }
     try {
       const body = await readJson(req);
-      const server = buildServer(room, memory);
+      const server = buildServer(room, memory, app);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,

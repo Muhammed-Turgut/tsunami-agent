@@ -228,6 +228,22 @@ body.no-right #content, body.no-right #bottom { right: 0; }
 .view[hidden] { display: none; }
 #settings-panel { z-index: 4; align-items: center; overflow-y: auto; }
 #history-view { z-index: 3; }
+#history-view .view-head h2 { flex: 1; }
+.resume-btn { flex: none; font-size: 13px; padding: 6px 12px; border-radius: 16px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text); }
+.resume-btn:hover { background: var(--hover); }
+.resume-card { margin: 4px 18px 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; }
+.resume-card[hidden] { display: none; }
+.resume-top { display: flex; align-items: center; gap: 10px; }
+.resume-top select { font: inherit; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; }
+#resume-info { margin-left: auto; font-family: var(--mono); }
+#resume-text { height: 220px; resize: vertical; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; outline: none; }
+#resume-text:focus { border-color: var(--line-2); }
+.resume-to { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#resume-to { display: flex; gap: 6px; flex-wrap: wrap; }
+.mchip.off { opacity: 0.45; border-style: dashed; }
+.resume-actions { display: flex; justify-content: flex-end; gap: 6px; }
+button.primary { font-size: 13px; padding: 6px 14px; border-radius: 16px; background: #e6e6e6; border-color: #e6e6e6; color: #111214; font-weight: 600; }
+button.primary:hover { background: #fff; }
 
 /* History and settings cover the center and have no composer. */
 body.covered #bottom { display: none; }

@@ -11,6 +11,8 @@ const DEFAULTS = {
   history: true, // record messages into the graph memory
   leftPanel: true, // history panel open
   rightPanel: true, // agents panel open
+  screenshots: true, // agents may take a picture of the app window (room_screenshot)
+  screenshotWeb: false, // ...and of the open web tab (it shows your own chats there)
   limits: {}, // token limit per agent app: { client: { plan, limit, window: '5h' | 'day' | 'week' | 'month' } }
 };
 
@@ -26,6 +28,8 @@ function clean(v) {
     history: v.history !== false,
     leftPanel: v.leftPanel !== false,
     rightPanel: v.rightPanel !== false,
+    screenshots: v.screenshots !== false,
+    screenshotWeb: v.screenshotWeb === true,
     limits: cleanLimits(v.limits),
   };
 }

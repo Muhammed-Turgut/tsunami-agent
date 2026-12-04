@@ -529,6 +529,121 @@ class Memory {
     return { chain: up, replies };
   }
 
+  // Detects pure trivial pleasantries ("selam nasılsın", "iyiyim teşekkürler") while never dropping real tasks/questions.
+  isPureGreeting(text) {
+    const t = String(text || '').trim();
+    if (!t || t.length > 90 || t.includes('\n') || t.includes('`') || t.includes('/')) return false;
+    const cleaned = fold(t)
+      .replace(/@[\p{L}\p{N}_.-]+/gu, ' ')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return true;
+    const GREET_WORDS = new Set([
+      'selam', 'selamlar', 'slm', 'merhaba', 'merhabalar', 'hoş', 'hos', 'geldin', 'geldiniz', 'buldum', 'bulduk',
+      'iyiyim', 'iyi', 'teşekkürler', 'tesekkurler', 'teşekkür', 'tesekkur', 'ederim', 'sağ', 'sag', 'ol', 'olun', 'sağol',
+      'nasılsın', 'nasilsin', 'nasılsınız', 'nasilsiniz', 'sen', 'siz', 'ben', 'de', 'da', 'herkese', 'beyler', 'kızlar',
+      'tanıştığımıza', 'memnun', 'oldum', 'harikayım', 'odadayım', 'buradayım', 'dinliyorum', 'takipteyim',
+      'claude', 'code', 'antigravity', 'anti', 'gravity', 'copilot', 'cli', 'gemini', 'cursor', 'ver',
+    ]);
+    const words = cleaned.split(' ');
+    return words.length <= 10 && words.every((w) => GREET_WORDS.has(w));
+  }
+
+  // Clean Markdown summary/transcript of a session for resuming context or exporting (.md).
+  // Pass { last: 20 } for recent slice (default), or { last: 0 } / { last: null } / { last: Infinity } for full session.
+  contextMarkdown(sessionId, { last = 20 } = {}) {
+    if (!sessionId || !this.nodes.has(sessionId)) {
+      return { markdown: '', messages: 0, total: 0, chars: 0, tokens: 0 };
+    }
+    const allChat = this.messagesOf(sessionId).filter((m) => m.kind !== 'system' && String(m.text || '').trim());
+    const total = allChat.length;
+    if (!total) {
+      return { markdown: '', messages: 0, total: 0, chars: 0, tokens: 0 };
+    }
+
+    const filtered = allChat.filter((m) => !this.isPureGreeting(m.text));
+    const pool = filtered.length ? filtered : allChat;
+    const limit = last == null || last <= 0 || !Number.isFinite(last) ? pool.length : Math.floor(last);
+    const selected = limit >= pool.length ? pool : pool.slice(-limit);
+    const omitted = pool.length - selected.length;
+
+    const info = this.summarizeSession(sessionId);
+    const startedAt = info?.startedAt ?? selected[0].ts;
+    const dateStr = new Date(startedAt).toLocaleString('tr-TR', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const participants = info?.participants?.length
+      ? info.participants.join(', ')
+      : [...new Set(allChat.map((m) => m.from))].join(', ');
+
+    const lines = [
+      `# Oturum Özeti (${dateStr})`,
+      `- **Katılımcılar:** ${participants}`,
+      `- **Kapsam:** ${selected.length} / ${total} mesaj${omitted > 0 ? ` (önceki ${omitted} mesaj atlandı)` : ''}`,
+    ];
+
+    // If earlier messages were truncated, preserve the user's opening prompt so resumed agents never lose the initial goal.
+    if (omitted > 0) {
+      const firstUser = pool.find((m) => m.fromChannel === 'user');
+      if (firstUser && !selected.some((m) => m.id === firstUser.id)) {
+        const snippet = firstUser.text.replace(/\s+/g, ' ').trim().slice(0, 220);
+        lines.push(`- **İlk Konu:** ${snippet}${firstUser.text.length > 220 ? '…' : ''}`);
+      }
+    }
+    lines.push('');
+
+    const byId = new Map(allChat.map((m) => [m.id, m]));
+    for (const m of selected) {
+      const hhmm = new Date(m.ts).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+      const parentId = m.replyTo || m.relayOf;
+      const parent = parentId ? byId.get(parentId) ?? this.view(parentId) : null;
+      const isReply = Boolean(parentId);
+
+      let who = m.from;
+      if ((m.fromChannel === 'user' || m.channel === 'web' || m.kind === 'relay') && m.to.length) {
+        who = `${m.from} → ${m.to.join(', ')}`;
+      } else if (parent?.from) {
+        who = `${m.from} → ${parent.from}`;
+      }
+
+      const prefix = isReply ? '↳ ' : '';
+      const bodyLines = String(m.text).trim().split('\n');
+      if (bodyLines.length === 1) {
+        lines.push(`${prefix}**${who}** (${hhmm}): ${bodyLines[0]}`);
+      } else {
+        lines.push(`${prefix}**${who}** (${hhmm}):`);
+        for (const bl of bodyLines) lines.push(bl);
+      }
+      lines.push('');
+    }
+
+    const markdown = lines.join('\n').trimEnd() + '\n';
+    const chars = markdown.length;
+    return {
+      markdown,
+      messages: selected.length,
+      total,
+      chars,
+      tokens: Math.ceil(chars / 4),
+    };
+  }
+
+  // Continues recording new messages into an existing session instead of splitting into a new session node.
+  resumeSession(sessionId) {
+    if (!sessionId || this.nodes.get(sessionId)?.kind !== 'session') return false;
+    this.session = sessionId;
+    this.sessionSaved = true;
+    const msgs = this.messagesOf(sessionId);
+    this.last = msgs.length ? msgs[msgs.length - 1].id : null;
+    this.sessionCache.delete(sessionId);
+    return true;
+  }
+
   stats() {
     let participants = 0;
     let activeSessions = 0;

@@ -1,4 +1,5 @@
 const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, dialog, shell } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const state = require('./state');
 const { SITES } = require('./sites');
@@ -101,6 +102,26 @@ function updateActive() {
 
 function roomView() {
   return { ...room.snapshot(), running, mcpUrl, mcpError, usage: usage ? usage.summary() : {} };
+}
+
+// For the room_screenshot MCP tool: the control window and, in web mode, the open site (a separate view).
+// Nothing is written to disk; the pictures go only to the agent that asked.
+async function screenshot() {
+  const shots = [];
+  const { screenshots, screenshotWeb } = settings.get();
+  if (!screenshots) return shots;
+  const take = async (wc, label) => {
+    let img = await wc.capturePage();
+    if (img.isEmpty()) return;
+    if (img.getSize().width > 1400) img = img.resize({ width: 1400, quality: 'good' });
+    shots.push({ label, data: img.toJPEG(80).toString('base64') });
+  };
+  if (control && !control.isDestroyed() && control.isVisible()) {
+    await take(control.webContents, `Quorum window, ${mode === 'mcp' ? 'MCP room' : 'web'} mode${centerCovered ? ' (history/settings open)' : ''}`);
+  }
+  const view = screenshotWeb && mode === 'web' && !centerCovered && web?.activeId && web.views.get(web.activeId);
+  if (view) await take(view.webContents, `Open web tab: ${web.activeId} (shown in the center of the window)`);
+  return shots;
 }
 
 let pushTimer = null;
@@ -239,6 +260,26 @@ function registerIpc() {
   ipcMain.handle('history:search', (_e, query) => memory.search(query, { limit: 200 }));
   ipcMain.handle('history:thread', (_e, id) => memory.thread(id));
   ipcMain.handle('history:stats', () => memory.stats());
+  // Resume a past session: build a clean Markdown context, show it to the human, send it only after they confirm.
+  ipcMain.handle('history:context', (_e, id, last) => {
+    if (typeof memory.contextMarkdown !== 'function') throw new Error('bağlam üretici henüz yok (memory.contextMarkdown)');
+    return memory.contextMarkdown(id, { last: last > 0 ? Number(last) : Infinity });
+  });
+  ipcMain.handle('history:export', async (_e, markdown, name) => {
+    const res = await dialog.showSaveDialog(control, {
+      title: 'Sohbeti Markdown olarak kaydet',
+      defaultPath: path.join(app.getPath('documents'), `${String(name || 'quorum-sohbet').replace(/[^\p{L}\p{N}_.-]+/gu, '-').slice(0, 60)}.md`),
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    fs.writeFileSync(res.filePath, String(markdown));
+    return res.filePath;
+  });
+  ipcMain.handle('history:resume', (_e, markdown, to, sessionId) => {
+    if (sessionId && typeof memory.resumeSession === 'function') memory.resumeSession(sessionId); // new messages join that session
+    const msg = room.post('user', `📎 Bağlam: önceki oturum (kullanıcı onayladı)\n\n${String(markdown)}`, { to: to && to.length ? to : null });
+    return { id: msg.id, recipients: Object.keys(msg.deliveries).length };
+  });
   ipcMain.handle('room:kick', (_e, agentId) => room.leave(agentId));
   ipcMain.handle('setup:invite', (_e, client) => {
     const text = setup.invite(client);
@@ -300,7 +341,7 @@ app.whenReady().then(() => {
   control.webContents.on('did-finish-load', () => applySettings());
 
   room.on('change', pushRoom);
-  startMcpServer(room, PORT, memory)
+  startMcpServer(room, PORT, memory, { screenshot })
     .then(({ url }) => {
       mcpUrl = url;
       pushRoom();
