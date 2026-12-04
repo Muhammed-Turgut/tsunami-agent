@@ -81,20 +81,25 @@ $('toggle-right').addEventListener('click', () => api.setSettings({ rightPanel: 
 
 // ---- Center views: the mode's own view, or history / settings covering it ----
 
-let cover = null; // null | 'history' | 'settings'
+let cover = null; // null | 'history' | 'settings' | 'file'
 
 function setCover(next) {
   cover = next;
   $('history-view').hidden = cover !== 'history';
   $('settings-panel').hidden = cover !== 'settings';
-  document.body.classList.toggle('covered', !!cover);
+  const fileView = $('file-view');
+  if (fileView) fileView.hidden = cover !== 'file';
+  // Keep the bottom chat composer visible when viewing a shared file so you can talk to agents while inspecting code/diffs.
+  document.body.classList.toggle('covered', cover === 'history' || cover === 'settings');
   document.body.classList.toggle('settings', cover === 'settings');
+  document.body.classList.toggle('file-open', cover === 'file');
   if (cover !== 'history') markSession(null);
+  if (typeof renderWsFiles === 'function') renderWsFiles();
   api.setCovered(!!cover);
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && cover) setCover(null);
+  if (e.key === 'Escape' && cover && !mention) setCover(null);
 });
 
 // ---- Mode: Web / MCP ----
@@ -240,7 +245,11 @@ function mentionCandidates() {
 function resolveMention(token, list) {
   const t = slug(token);
   if (ALL.includes(t)) return { all: true, color: ALL_COLOR };
-  return list.find((c) => c.handle === t) || list.find((c) => c.aliases.includes(t)) || null;
+  const exact = list.find((c) => c.handle === t) || list.find((c) => c.aliases.includes(t));
+  if (exact) return exact;
+  // A typo'd or shortened handle ("@copilot-cl") still counts when it is the start of exactly one handle.
+  const pre = t.length >= 3 ? list.filter((c) => c.handle.startsWith(t)) : [];
+  return pre.length === 1 ? pre[0] : null;
 }
 
 function parseMentions(raw) {
@@ -374,13 +383,17 @@ const SETUP_CLIENTS = ['claude-code', 'cursor', 'antigravity', 'copilot-cli'];
 let roomState = { agents: [], messages: [], running: [] };
 
 async function sendRoom(text) {
-  if (!text) return;
+  const hasAtt = typeof pendingAttachmentIds === 'function' && pendingAttachmentIds().length;
+  if (!text && !hasAtt) return;
   if (!roomState.agents.length) {
     statusEl.textContent = 'Odada ajan yok. Sağ panelden bir ajanı bağla ve davet metnini ona yapıştır.';
     return;
   }
   const { ids } = parseMentions(text);
-  const res = await api.postRoom(text, ids);
+  // Attachments picked in the composer (UI in the Workspace/attachments section).
+  const attIds = typeof pendingAttachmentIds === 'function' ? pendingAttachmentIds() : [];
+  const res = await api.postRoom(text, ids, attIds);
+  if (attIds.length && typeof clearPendingAttachments === 'function') clearPendingAttachments();
   const who = ids.map((id) => roomState.agents.find((a) => a.id === id)?.name).filter(Boolean);
   statusEl.textContent = who.length ? `${who.join(', ')} ajanına özel gönderildi.` : `${res.recipients} ajana gönderildi.`;
   promptEl.value = '';
@@ -478,6 +491,9 @@ function renderFeed() {
       ? msgs.map((m) => {
           if (m.kind === 'system') return el('div', 'msg system', m.text);
           const extra = [];
+          if (m.attachments?.length && typeof renderMessageAttachments === 'function') {
+            extra.push(renderMessageAttachments(m.attachments));
+          }
           if (m.deliveries.length) {
             const chips = el('div', 'deliveries');
             for (const d of m.deliveries) {
@@ -847,6 +863,97 @@ function setLimit(client, patch) {
   api.setSettings({ limits });
 }
 
+// "500k", "1.5M", "2000000" -> number of tokens (0: no limit).
+function parseTok(v) {
+  const m = String(v).trim().toLowerCase().replace(',', '.').match(/^(\d+(?:\.\d+)?)\s*([kmb])?$/);
+  if (!m) return 0;
+  return Math.round(Number(m[1]) * ({ k: 1e3, m: 1e6, b: 1e9 }[m[2]] || 1));
+}
+
+let usageWin = 'day'; // the window the settings list shows
+const usageOpen = new Set(); // clients whose limit form is open
+
+document.querySelectorAll('#usage-win button').forEach((b) =>
+  b.addEventListener('click', () => {
+    usageWin = b.dataset.win;
+    renderUsage();
+  }),
+);
+
+// One agent row: logo, name + model, used (/ limit), thin bar, details, and a hidden limit form.
+function usageRow(client) {
+  const u = roomState.usage?.[client];
+  const lim = settingsNow.limits?.[client];
+  // With a limit, the bar follows the limit's own window; otherwise the window picked above.
+  const win = lim?.limit ? lim.window : usageWin;
+  const used = u?.[win] || { input: 0, output: 0, cacheRead: 0, total: 0 };
+  const name = KNOWN[client]?.name || client;
+  const row = el('div', 'usage-row');
+
+  const head = el('div', 'usage-head');
+  const label = el('span', 'name');
+  label.append(el('b', null, name), el('small', null, [lim?.plan, u?.model].filter(Boolean).join(' · ')));
+  const nums = el('span', 'usage-nums');
+  if (lim?.limit) {
+    const left = lim.limit - used.total;
+    nums.append(
+      el('b', null, `${fmtTok(used.total)} / ${fmtTok(lim.limit)}`),
+      el('small', left < 0 ? 'over' : null, `${left < 0 ? `${fmtTok(-left)} aşıldı` : `${fmtTok(left)} kaldı`} · ${WINDOW_LABEL[win]}`),
+    );
+  } else {
+    nums.append(el('b', null, fmtTok(used.total)), el('small', null, WINDOW_LABEL[win]));
+  }
+  const edit = el('button', `ghost limit-btn ${usageOpen.has(client) ? 'on' : ''}`, lim?.limit ? 'Limit' : 'Limit ekle');
+  edit.addEventListener('click', () => {
+    usageOpen.has(client) ? usageOpen.delete(client) : usageOpen.add(client);
+    renderUsage();
+  });
+  head.append(logo(client, { name, size: 'sm' }), label, nums, edit);
+  row.append(head);
+
+  if (lim?.limit) {
+    const bar = el('div', 'usage-bar');
+    const fill = el('i');
+    const pct = Math.min(100, (used.total / lim.limit) * 100);
+    fill.style.width = `${pct}%`;
+    fill.style.background = pct >= 90 ? '#ef6b6b' : pct >= 70 ? '#e2b93b' : mentionColor(client);
+    bar.append(fill);
+    row.append(bar);
+  }
+  if (used.total) row.append(el('div', 'usage-detail', `girdi ${fmtTok(used.input)} · çıktı ${fmtTok(used.output)} · önbellekten okuma ${fmtTok(used.cacheRead)}`));
+
+  if (usageOpen.has(client)) {
+    const form = el('div', 'usage-form');
+    const plan = el('input');
+    plan.placeholder = 'Plan (Pro, Max…)';
+    plan.value = lim?.plan || '';
+    const limit = el('input');
+    limit.placeholder = 'Limit: 500k, 1M…';
+    limit.value = lim?.limit ? fmtTok(lim.limit) : '';
+    const sel = el('select');
+    for (const [k, v] of Object.entries(WINDOW_LABEL)) {
+      const o = el('option', null, v);
+      o.value = k;
+      sel.append(o);
+    }
+    sel.value = lim?.window || 'day';
+    const save = el('button', 'primary', 'Kaydet');
+    save.addEventListener('click', () => {
+      usageOpen.delete(client);
+      setLimit(client, { plan: plan.value.trim(), limit: parseTok(limit.value), window: sel.value });
+    });
+    const clear = el('button', 'ghost', 'Kaldır');
+    clear.addEventListener('click', () => {
+      usageOpen.delete(client);
+      setLimit(client, { plan: '', limit: 0 });
+    });
+    for (const i of [plan, limit]) i.addEventListener('keydown', (e) => e.key === 'Enter' && save.click());
+    form.append(plan, limit, sel, clear, save);
+    row.append(form);
+  }
+  return row;
+}
+
 // Top bar: today's total over all agent apps.
 function renderUsageTotal() {
   const all = Object.values(roomState.usage || {});
@@ -858,61 +965,32 @@ function renderUsage() {
   renderUsageTotal();
   const list = $('usage-list');
   if (!list || cover !== 'settings') return;
-  if (list.contains(document.activeElement)) return; // do not redraw under the cursor while typing a limit
-  const clients = [...new Set([...SETUP_CLIENTS, ...Object.keys(roomState.usage || {}), ...Object.keys(settingsNow.limits || {}), ...roomState.agents.map((a) => a.client)])];
-  list.replaceChildren(
-    ...clients.map((client) => {
-      const { win, used, lim } = usedOf(client);
-      const total = used?.total || 0;
-      const row = el('div', 'usage-row');
-      const head = el('div', 'usage-head');
-      const name = el('span', 'name');
-      const model = roomState.usage?.[client]?.model;
-      name.append(el('b', null, KNOWN[client]?.name || client), el('small', null, model || (used ? '' : 'veri yok')));
-      const nums = el('span', 'usage-nums');
-      if (lim?.limit) {
-        const left = lim.limit - total;
-        nums.append(el('b', null, `${fmtTok(total)} / ${fmtTok(lim.limit)}`), el('small', left < 0 ? 'over' : null, left < 0 ? `${fmtTok(-left)} aşıldı` : `${fmtTok(left)} kaldı`));
-      } else {
-        nums.append(el('b', null, fmtTok(total)), el('small', null, 'limit yok'));
-      }
-      head.append(logo(client, { name: KNOWN[client]?.name || client, size: 'sm' }), name, nums);
+  if (list.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return; // not while typing
+  document.querySelectorAll('#usage-win button').forEach((b) => b.classList.toggle('on', b.dataset.win === usageWin));
+  const known = [...new Set([...SETUP_CLIENTS, ...Object.keys(roomState.usage || {}), ...Object.keys(settingsNow.limits || {}), ...roomState.agents.map((a) => a.client)])];
+  const hasData = (c) => (roomState.usage?.[c]?.month?.total || 0) > 0 || settingsNow.limits?.[c]?.limit || usageOpen.has(c);
+  const shown = known.filter(hasData).sort((a, b) => (roomState.usage?.[b]?.[usageWin]?.total || 0) - (roomState.usage?.[a]?.[usageWin]?.total || 0));
+  const empty = known.filter((c) => !hasData(c));
+  const sum = shown.reduce((n, c) => n + (roomState.usage?.[c]?.[usageWin]?.total || 0), 0);
+  $('usage-sum').textContent = `Toplam ${fmtTok(sum)} tok`;
 
-      const bar = el('div', 'usage-bar');
-      const fill = el('i');
-      const pct = lim?.limit ? Math.min(100, (total / lim.limit) * 100) : 0;
-      fill.style.width = `${pct}%`;
-      fill.style.background = pct >= 90 ? '#ef6b6b' : pct >= 70 ? '#e2b93b' : KNOWN[client]?.color || 'var(--accent)';
-      bar.append(fill);
-
-      const detail = el('div', 'usage-detail muted', used ? `girdi ${fmtTok(used.input)} · çıktı ${fmtTok(used.output)} · önbellekten okuma ${fmtTok(used.cacheRead)} · ${WINDOW_LABEL[win]}` : '');
-
-      const form = el('div', 'usage-form');
-      const plan = el('input');
-      plan.placeholder = 'Plan (ör. Pro, Max)';
-      plan.value = lim?.plan || '';
-      plan.addEventListener('change', () => setLimit(client, { plan: plan.value.trim() }));
-      const limit = el('input');
-      limit.type = 'number';
-      limit.min = '0';
-      limit.step = '1000';
-      limit.placeholder = 'Limit (token)';
-      limit.value = lim?.limit || '';
-      limit.addEventListener('change', () => setLimit(client, { limit: Number(limit.value) || 0 }));
-      const sel = el('select');
-      for (const [k, v] of Object.entries(WINDOW_LABEL)) {
-        const o = el('option', null, v);
-        o.value = k;
-        sel.append(o);
-      }
-      sel.value = win;
-      sel.addEventListener('change', () => setLimit(client, { window: sel.value }));
-      form.append(plan, limit, sel);
-
-      row.append(head, bar, detail, form);
-      return row;
-    }),
-  );
+  const rows = shown.map(usageRow);
+  if (empty.length) {
+    const line = el('div', 'usage-empty muted');
+    line.append(el('span', null, 'Veri yok: '));
+    empty.forEach((c, i) => {
+      const b = el('button', 'link-btn', KNOWN[c]?.name || c);
+      b.title = 'Limit ekle';
+      b.addEventListener('click', () => {
+        usageOpen.add(c);
+        renderUsage();
+      });
+      line.append(b);
+      if (i < empty.length - 1) line.append(document.createTextNode(', '));
+    });
+    rows.push(line);
+  }
+  list.replaceChildren(...rows);
 }
 
 async function openSettings() {
@@ -950,6 +1028,433 @@ document.querySelectorAll('.winctl button').forEach((b) => {
   b.addEventListener('click', () => api.windowControl(b.dataset.win));
 });
 
+// ---- Workspace: shared files, read-only viewer and diff approval ----
+
+let wsState = { files: [], proposals: [] };
+let wsActivePath = null;
+let wsLoadedPath = null;
+let wsLoadedHash = null;
+
+function fmtBytes(n) {
+  const b = Number(n) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function baseName(p) {
+  return String(p || '').split(/[\\/]/).pop() || p;
+}
+
+function fileExtTag(name) {
+  const dot = String(name || '').lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1, dot + 5).toLowerCase() : 'txt';
+}
+
+function pendingProposals(pathFilter = null) {
+  return (wsState.proposals || []).filter(
+    (p) => (!p.status || p.status === 'pending') && (!pathFilter || p.path === pathFilter),
+  );
+}
+
+function renderWsBanner() {
+  const banner = $('ws-banner');
+  if (!banner) return;
+  const all = pendingProposals();
+  if (!all.length) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  const first = all[0];
+  const label =
+    all.length === 1
+      ? `${first.agent || first.client || 'Ajan'} → ${baseName(first.path)} için değişiklik önerdi (+${first.added ?? 0} -${first.removed ?? 0})`
+      : `${all.length} bekleyen dosya değişikliği önerisi var`;
+  banner.hidden = false;
+  banner.replaceChildren(
+    el('span', null, label),
+    button('İncele ve Onayla', () => openWsFile(first.path)),
+  );
+}
+
+function renderWsFiles() {
+  const listEl = $('ws-files');
+  const badgeEl = $('ws-badge');
+  if (!listEl || !badgeEl) return;
+
+  const allPending = pendingProposals();
+  if (allPending.length) {
+    badgeEl.hidden = false;
+    badgeEl.textContent = `${allPending.length} öneri`;
+    badgeEl.onclick = () => openWsFile(allPending[0].path);
+  } else {
+    badgeEl.hidden = true;
+    badgeEl.textContent = '';
+  }
+
+  renderWsBanner();
+
+  const files = wsState.files || [];
+  if (!files.length) {
+    listEl.replaceChildren(el('li', 'empty', 'Paylaşılan dosya yok.'));
+    return;
+  }
+
+  listEl.replaceChildren(
+    ...files.map((f) => {
+      const pCount = pendingProposals(f.path).length;
+      const isActive = cover === 'file' && wsActivePath === f.path;
+      const li = el('li', `click ${isActive ? 'on' : ''}`);
+      li.title = f.path;
+
+      const icon = el('span', 'ws-file-icon', fileExtTag(f.name || baseName(f.path)));
+      const nameWrap = el('span', 'name');
+      const sub = el('span', 'sub');
+      sub.append(document.createTextNode(`${f.lines ?? 0} satır · ${fmtBytes(f.size)}`));
+      if (pCount) {
+        sub.append(document.createTextNode(' · '), el('span', 'pend', `${pCount} öneri`));
+      }
+      nameWrap.append(el('b', null, f.name || baseName(f.path)), sub);
+
+      const closeBtn = el('button', 'ws-close', '✕');
+      closeBtn.type = 'button';
+      closeBtn.title = 'Paylaşımdan çıkar';
+      closeBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (api.wsClose) handleWsState(await api.wsClose(f.path));
+      });
+
+      li.append(icon, nameWrap, closeBtn);
+      li.addEventListener('click', () => openWsFile(f.path));
+      return li;
+    }),
+  );
+}
+
+function renderDiffBox(diffText) {
+  const box = el('div', 'diff-box');
+  const lines = String(diffText || '').split('\n');
+  for (const line of lines) {
+    let cls = 'diff-line ctx';
+    if (line.startsWith('@@')) cls = 'diff-line hunk';
+    else if (line.startsWith('+++') || line.startsWith('---')) cls = 'diff-line meta';
+    else if (line.startsWith('+')) cls = 'diff-line add';
+    else if (line.startsWith('-')) cls = 'diff-line del';
+    box.append(el('div', cls, line || ' '));
+  }
+  return box;
+}
+
+function renderWsProposals() {
+  const wrap = $('file-proposals');
+  if (!wrap) return;
+  const forFile = wsActivePath ? pendingProposals(wsActivePath) : [];
+  const others = pendingProposals().filter((p) => p.path !== wsActivePath);
+  const nodes = [];
+
+  if (others.length) {
+    const hint = el(
+      'div',
+      'diff-other',
+      `Diğer dosyalarda bekleyen ${others.length} öneri daha var (${baseName(others[0].path)}) → göster`,
+    );
+    hint.addEventListener('click', () => openWsFile(others[0].path));
+    nodes.push(hint);
+  }
+
+  for (const p of forFile) {
+    const card = el('div', 'diff-card');
+    const head = el('div', 'diff-head');
+    const who = el('div', 'who');
+    who.append(
+      el('b', null, p.agent || p.client || 'Ajan'),
+      el('span', 'muted', `→ ${baseName(p.path)}`),
+      p.ts ? el('span', 'muted', fmtTime(p.ts)) : '',
+    );
+    const stat = el('span', 'diff-stat');
+    stat.append(el('span', 'add', `+${p.added ?? 0}`), el('span', 'del', `-${p.removed ?? 0}`));
+
+    const errEl = el('div', 'diff-err');
+    errEl.hidden = true;
+
+    const actions = el('div', 'diff-actions');
+    const rejectBtn = button(
+      'Reddet',
+      async () => {
+        rejectBtn.disabled = applyBtn.disabled = true;
+        try {
+          if (api.wsReject) handleWsState(await api.wsReject(p.id));
+        } finally {
+          rejectBtn.disabled = applyBtn.disabled = false;
+        }
+      },
+      'ghost',
+    );
+    const applyBtn = button(
+      'Uygula',
+      async () => {
+        rejectBtn.disabled = applyBtn.disabled = true;
+        errEl.hidden = true;
+        try {
+          const res = await api.wsApply?.(p.id);
+          if (res && res.ok === false) {
+            errEl.textContent = res.error || 'Uygulanamadı.';
+            errEl.hidden = false;
+            statusEl.textContent = `Değişiklik uygulanamadı: ${res.error || 'çakışma'}`;
+          } else {
+            statusEl.textContent = `${baseName(p.path)} dosyasına değişiklik uygulandı.`;
+            wsLoadedHash = null;
+            await openWsFile(wsActivePath, { keepScroll: true });
+          }
+        } catch (err) {
+          errEl.textContent = err.message || String(err);
+          errEl.hidden = false;
+        } finally {
+          rejectBtn.disabled = applyBtn.disabled = false;
+        }
+      },
+      'apply',
+    );
+    actions.append(rejectBtn, applyBtn);
+
+    head.append(logo(p.client, { name: p.agent || p.client, size: 'sm' }), who, stat, actions);
+    card.append(head, errEl, renderDiffBox(p.diff));
+    nodes.push(card);
+  }
+
+  wrap.replaceChildren(...nodes);
+}
+
+async function openWsFile(filePath, { keepScroll = false } = {}) {
+  if (!filePath || !api.wsRead) return;
+  const sameFile = wsLoadedPath === filePath;
+  wsActivePath = filePath;
+  if (cover !== 'file') setCover('file');
+  renderWsFiles();
+  renderWsProposals();
+
+  const info = (wsState.files || []).find((f) => f.path === filePath);
+  if (sameFile && info && wsLoadedHash && info.hash === wsLoadedHash) return;
+
+  const codeEl = $('file-code');
+  const prevScroll = keepScroll || sameFile ? codeEl.scrollTop : 0;
+  try {
+    const res = await api.wsRead(filePath);
+    if (!res || wsActivePath !== filePath) return;
+    wsLoadedPath = filePath;
+    wsLoadedHash = res.hash || info?.hash || null;
+    const text = String(res.text ?? '');
+    const lines = text.split('\n');
+    $('file-title').textContent = info?.name || baseName(filePath);
+    $('file-meta').textContent = `${filePath} · ${res.lines ?? lines.length} satır`;
+
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < lines.length; i++) {
+      const row = el('div', 'code-row');
+      row.append(el('span', 'code-ln', String(i + 1)), el('span', 'code-txt', lines[i]));
+      frag.append(row);
+    }
+    codeEl.replaceChildren(frag);
+    codeEl.scrollTop = prevScroll;
+  } catch (err) {
+    $('file-title').textContent = baseName(filePath);
+    $('file-meta').textContent = filePath;
+    codeEl.replaceChildren(el('div', 'empty-state', `Dosya okunamadı: ${err.message || err}`));
+  }
+}
+
+function handleWsState(next) {
+  if (!next || typeof next !== 'object') return;
+  wsState = {
+    files: Array.isArray(next.files) ? next.files : [],
+    proposals: Array.isArray(next.proposals) ? next.proposals : [],
+  };
+  if (wsActivePath && !wsState.files.some((f) => f.path === wsActivePath)) {
+    wsLoadedPath = null;
+    wsLoadedHash = null;
+    if (cover === 'file') {
+      if (wsState.files.length) {
+        openWsFile(wsState.files[0].path);
+        return;
+      }
+      setCover(null);
+    }
+    wsActivePath = null;
+  }
+  renderWsFiles();
+  if (cover === 'file' && wsActivePath) {
+    renderWsProposals();
+    const cur = wsState.files.find((f) => f.path === wsActivePath);
+    if (cur && cur.hash !== wsLoadedHash) openWsFile(wsActivePath, { keepScroll: true });
+  }
+}
+
+$('ws-open')?.addEventListener('click', async () => {
+  if (!api.wsOpen) return;
+  const prevPaths = new Set((wsState.files || []).map((f) => f.path));
+  const next = await api.wsOpen();
+  handleWsState(next);
+  const added = (wsState.files || []).find((f) => !prevPaths.has(f.path));
+  if (added) openWsFile(added.path);
+});
+$('file-close')?.addEventListener('click', () => setCover(null));
+api.onWs?.(handleWsState);
+
+// ---- Attachments: 📎 picker, drag-drop, Ctrl+V paste and bubble previews ----
+
+let pendingAtts = []; // [{ id, name, mime, size, kind }]
+const attPreviewCache = new Map(); // id -> dataUrl | ''
+const attachBarEl = el('div', 'attach-bar');
+mentionsEl.after(attachBarEl);
+
+function pendingAttachmentIds() {
+  return pendingAtts.map((a) => a.id);
+}
+
+function clearPendingAttachments() {
+  pendingAtts = [];
+  renderPendingAttachments();
+}
+
+function attKindBadge(att) {
+  const name = String(att.name || '').toLowerCase();
+  if (att.kind === 'image') return 'img';
+  if (name.endsWith('.svg')) return 'svg';
+  if (name.endsWith('.pdf')) return 'pdf';
+  if (name.endsWith('.docx') || name.endsWith('.doc')) return 'doc';
+  if (name.endsWith('.xlsx') || name.endsWith('.xls') || name.endsWith('.csv')) return 'xls';
+  if (name.endsWith('.pptx') || name.endsWith('.ppt')) return 'ppt';
+  if (att.kind === 'text') return 'txt';
+  return att.kind || 'ek';
+}
+
+function renderPendingAttachments() {
+  document.body.classList.toggle('has-att', pendingAtts.length > 0);
+  if (!pendingAtts.length) {
+    attachBarEl.replaceChildren();
+    return;
+  }
+  const nodes = [el('span', 'att-web-warn', '⚠ sadece MCP odasında')];
+  for (const att of pendingAtts) {
+    const chip = el('span', 'achip');
+    chip.title = `${att.name} (${fmtBytes(att.size)})`;
+    const rm = el('button', null, '✕');
+    rm.type = 'button';
+    rm.title = 'Eki kaldır';
+    rm.addEventListener('click', () => {
+      pendingAtts = pendingAtts.filter((x) => x.id !== att.id);
+      renderPendingAttachments();
+    });
+    const shortName = att.name.length > 26 ? `${att.name.slice(0, 22)}…` : att.name;
+    chip.append(el('span', 'akind', attKindBadge(att)), el('span', null, shortName), el('span', 'asize', fmtBytes(att.size)), rm);
+    nodes.push(chip);
+  }
+  attachBarEl.replaceChildren(...nodes);
+}
+
+function mergePendingAttachments(added) {
+  if (!Array.isArray(added) || !added.length) return;
+  const seen = new Set(pendingAtts.map((a) => a.id));
+  for (const a of added) {
+    if (a && a.id && !seen.has(a.id)) {
+      pendingAtts.push(a);
+      seen.add(a.id);
+    }
+  }
+  renderPendingAttachments();
+  if (mode !== 'mcp') {
+    statusEl.textContent = 'Ek eklendi — göndermek için üstten MCP moduna geç (sadece MCP odasında desteklenir).';
+  } else {
+    statusEl.textContent = `${pendingAtts.length} ek göndermeye hazır.`;
+  }
+}
+
+async function addFilesFromInput(fileList) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (!files.length || !api.attachFiles) return;
+  try {
+    statusEl.textContent = 'Dosya ekleniyor…';
+    const added = await api.attachFiles(files);
+    mergePendingAttachments(added);
+  } catch (err) {
+    statusEl.textContent = `Eklenemedi: ${err.message || err}`;
+  }
+}
+
+$('attach-btn')?.addEventListener('click', async () => {
+  if (!api.attachPick) return;
+  try {
+    const added = await api.attachPick();
+    mergePendingAttachments(added);
+    promptEl.focus();
+  } catch (err) {
+    statusEl.textContent = `Eklenemedi: ${err.message || err}`;
+  }
+});
+
+// Drag & drop onto #bottom (or the MCP chat view).
+const composerEl = promptEl.closest('.composer');
+for (const zone of [$('bottom'), $('mcp-view')].filter(Boolean)) {
+  zone.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    composerEl?.classList.add('dropping');
+  });
+  zone.addEventListener('dragleave', (e) => {
+    if (!zone.contains(e.relatedTarget)) composerEl?.classList.remove('dropping');
+  });
+  zone.addEventListener('drop', (e) => {
+    composerEl?.classList.remove('dropping');
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    addFilesFromInput(e.dataTransfer.files);
+  });
+}
+
+// Ctrl+V image / file paste inside the prompt textarea.
+promptEl.addEventListener('paste', (e) => {
+  const items = [...(e.clipboardData?.items || [])];
+  const files = items.filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean);
+  if (!files.length) return;
+  e.preventDefault();
+  addFilesFromInput(files);
+});
+
+function renderMessageAttachments(list) {
+  const wrap = el('div', 'msg-atts');
+  for (const att of list) {
+    if (att.kind === 'image' || att.mime === 'image/svg+xml') {
+      const card = el('div', 'msg-att-img');
+      const img = el('img');
+      img.alt = att.name || 'resim';
+      img.title = 'Büyütmek/küçültmek için tıkla';
+      img.addEventListener('click', () => card.classList.toggle('expanded'));
+
+      const cached = attPreviewCache.get(att.id);
+      if (cached) {
+        img.src = cached;
+      } else if (cached === undefined && api.attachPreview) {
+        attPreviewCache.set(att.id, '');
+        api.attachPreview(att.id).then((url) => {
+          if (url) {
+            attPreviewCache.set(att.id, url);
+            img.src = url;
+          }
+        }).catch(() => {});
+      }
+      card.append(img, el('span', 'acapt', `${att.name || 'resim'} · ${fmtBytes(att.size)}`));
+      wrap.append(card);
+    } else {
+      const chip = el('span', 'msg-att-chip');
+      chip.title = `${att.name} (${fmtBytes(att.size)}) · id: ${att.id}`;
+      chip.append(el('span', 'akind', attKindBadge(att)), el('span', null, att.name || att.id), el('span', 'asize', fmtBytes(att.size)));
+      wrap.append(chip);
+    }
+  }
+  return wrap;
+}
+
 // ---- Start ----
 
 (async () => {
@@ -957,6 +1462,7 @@ document.querySelectorAll('.winctl button').forEach((b) => {
   showSettings(await api.getSettings());
   renderSetup();
   renderRoom(await api.getRoom());
+  if (api.wsState) handleWsState(await api.wsState());
   loadHistoryList();
   sites = await api.listSites();
   sites.forEach((s) => targets.add(s.id));

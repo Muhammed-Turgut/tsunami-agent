@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('agentRoom', {
   listSites: () => ipcRenderer.invoke('sites:list'),
@@ -11,7 +11,18 @@ contextBridge.exposeInMainWorld('agentRoom', {
   setOpacity: (value) => ipcRenderer.invoke('opacity:set', value),
   getRoom: () => ipcRenderer.invoke('room:get'),
   onRoom: (cb) => ipcRenderer.on('room:update', (_e, view) => cb(view)),
-  postRoom: (text, to) => ipcRenderer.invoke('room:post', text, to),
+  postRoom: (text, to, attachmentIds) => ipcRenderer.invoke('room:post', text, to, attachmentIds),
+  // Dropped / pasted File objects: sent as a path when they have one, as bytes otherwise (pasted images).
+  attachFiles: async (files) => {
+    const items = [];
+    for (const f of files) {
+      const p = webUtils?.getPathForFile ? webUtils.getPathForFile(f) : '';
+      items.push(p ? { path: p } : { name: f.name || 'yapistirilan.png', data: new Uint8Array(await f.arrayBuffer()) });
+    }
+    return ipcRenderer.invoke('att:add', items);
+  },
+  attachPick: () => ipcRenderer.invoke('att:pick'),
+  attachPreview: (id) => ipcRenderer.invoke('att:preview', id),
   kick: (agentId) => ipcRenderer.invoke('room:kick', agentId),
   invite: (client) => ipcRenderer.invoke('setup:invite', client),
   nudge: (agentId) => ipcRenderer.invoke('setup:nudge', agentId),
@@ -22,6 +33,13 @@ contextBridge.exposeInMainWorld('agentRoom', {
   historySearch: (q) => ipcRenderer.invoke('history:search', q),
   historyThread: (id) => ipcRenderer.invoke('history:thread', id),
   historyStats: () => ipcRenderer.invoke('history:stats'),
+  wsState: () => ipcRenderer.invoke('ws:state'),
+  wsOpen: () => ipcRenderer.invoke('ws:open'),
+  wsClose: (file) => ipcRenderer.invoke('ws:close', file),
+  wsRead: (file) => ipcRenderer.invoke('ws:read', file),
+  wsApply: (id) => ipcRenderer.invoke('ws:apply', id),
+  wsReject: (id) => ipcRenderer.invoke('ws:reject', id),
+  onWs: (cb) => ipcRenderer.on('ws:update', (_e, state) => cb(state)),
   historyContext: (id, last) => ipcRenderer.invoke('history:context', id, last),
   historyExport: (markdown, name) => ipcRenderer.invoke('history:export', markdown, name),
   historyResume: (markdown, to, sessionId) => ipcRenderer.invoke('history:resume', markdown, to, sessionId),

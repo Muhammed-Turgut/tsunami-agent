@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:">
   <title>agent-room</title>
   <link rel="stylesheet" href="fonts/fonts.css">
   <link rel="stylesheet" href="control.css">
@@ -46,8 +46,14 @@
     </div>
   </header>
 
-  <!-- Left panel: history -->
+  <!-- Left panel: shared files + history -->
   <aside id="left" class="panel">
+    <div class="panel-head ws-head">
+      <h3>Dosyalar <span id="ws-badge" class="ws-badge" hidden></span></h3>
+      <button id="ws-open" class="ws-add" title="Ajanların okuyup düzenleme önerebilmesi için dosya seç">+ Dosya aç</button>
+    </div>
+    <ul id="ws-files" class="list ws-files"></ul>
+
     <div class="panel-head">
       <h3>Geçmiş</h3>
     </div>
@@ -82,7 +88,23 @@
     <canvas id="frame"></canvas>
 
     <section id="mcp-view" class="view" hidden>
+      <div id="ws-banner" class="ws-banner" hidden></div>
       <div id="feed" class="feed"></div>
+    </section>
+
+    <section id="file-view" class="view" hidden>
+      <div class="view-head file-head">
+        <button id="file-close" class="icon round" title="Geri dön (Esc)" aria-label="Geri dön">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="file-titles">
+          <h2 id="file-title">Dosya</h2>
+          <span id="file-meta" class="muted"></span>
+        </div>
+        <span class="file-ro">salt okunur · onayla uygulanır</span>
+      </div>
+      <div id="file-proposals" class="ws-proposals"></div>
+      <div id="file-code" class="code-view"></div>
     </section>
 
     <section id="history-view" class="view" hidden>
@@ -124,7 +146,13 @@
         </div>
 
         <h3>Token kullanımı</h3>
-        <p class="muted usage-note">Claude Code: bu bilgisayardaki tüm oturumların kayıtlarından okunur. Diğer ajanlar sayıyı odada kendileri bildirir. Toplam = girdi + önbelleğe yazma + çıktı; önbellekten okuma ayrı gösterilir. Limit planına göre senin girdiğin sayıdır.</p>
+        <div class="usage-bar-top">
+          <div id="usage-win" class="seg" role="tablist">
+            <button data-win="5h">5 saat</button><button data-win="day">Bugün</button><button data-win="week">Hafta</button><button data-win="month">Ay</button>
+          </div>
+          <span id="usage-sum" class="usage-sum"></span>
+          <span class="info" title="Claude Code ve Antigravity: kendi kayıt dosyalarından okunur. Diğer ajanlar sayıyı odada kendileri bildirir.&#10;Toplam = girdi + önbelleğe yazma + çıktı. Önbellekten okuma ayrı gösterilir (çok daha ucuzdur).&#10;Limit: planına göre senin girdiğin sayı.">ⓘ</span>
+        </div>
         <div id="usage-list"></div>
 
         <h3>Görünüm</h3>
@@ -188,6 +216,9 @@
     <div class="composer">
       <textarea id="prompt" rows="1" placeholder="Mesaj yaz…"></textarea>
       <div class="actions">
+        <button id="attach-btn" class="icon attach-btn" type="button" title="Dosya veya resim ekle (sürükle-bırak / Ctrl+V)" aria-label="Dosya ekle">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.6l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.5 3.5 0 0 1 5 5l-9.2 9.2a1.5 1.5 0 0 1-2.1-2.1l8.5-8.5"/></svg>
+        </button>
         <button id="relay" class="ghost" title="Açık sekmedeki son cevabı diğer işaretli sitelere gönderir">Cevabı aktar</button>
         <button id="send" class="send" title="İşaretli hepsine gönder" aria-label="Hepsine gönder">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>

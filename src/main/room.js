@@ -62,7 +62,8 @@ class Room extends EventEmitter {
   // ---- messages ----
 
   // from: 'user' or an agent id. to: list of agent ids, or null for everyone except the sender.
-  post(from, text, { to = null, replyTo = null, kind = 'chat' } = {}) {
+  // attachments: [{ id, name, mime, size, kind }] (see attachments.js); only the recipients may fetch them.
+  post(from, text, { to = null, replyTo = null, kind = 'chat', attachments = [] } = {}) {
     const sender = from === 'user' ? null : this.agents.get(from);
     const recipients = kind === 'system' ? [] : (to ?? [...this.agents.keys()]).filter((id) => id !== from && this.agents.has(id));
     const msg = {
@@ -74,6 +75,7 @@ class Room extends EventEmitter {
       fromClient: sender ? sender.client : null,
       text: String(text),
       replyTo,
+      attachments,
       deliveries: Object.fromEntries(recipients.map((id) => [id, 'queued'])),
     };
     this.messages.push(msg);
@@ -101,7 +103,14 @@ class Room extends EventEmitter {
     for (const msg of this.messages) {
       if (msg.deliveries[agent.id] === 'queued') {
         this.setDelivery(msg, agent.id, 'delivered');
-        out.push({ id: msg.id, from: msg.fromName, text: msg.text, reply_to: msg.replyTo, ts: new Date(msg.ts).toISOString() });
+        out.push({
+          id: msg.id,
+          from: msg.fromName,
+          text: msg.text,
+          reply_to: msg.replyTo,
+          ts: new Date(msg.ts).toISOString(),
+          ...(msg.attachments.length && { attachments: msg.attachments.map(({ id, name, kind, size }) => ({ id, name, kind, size })) }),
+        });
       }
     }
     return out;
@@ -148,6 +157,12 @@ class Room extends EventEmitter {
     const original = replyTo && this.messages.find((m) => m.id === replyTo);
     if (original) this.setDelivery(original, agentId, 'replied');
     return this.post(agentId, text, { replyTo: replyTo || null });
+  }
+
+  // May this agent fetch the attachment? Only if it was sent to it (or by it).
+  canSee(agentId, attachmentId) {
+    this.require(agentId);
+    return this.messages.some((m) => m.attachments.some((a) => a.id === attachmentId) && (agentId in m.deliveries || m.from === agentId));
   }
 
   // An agent's own token counts (cumulative); main.js stores them (see usage.js).

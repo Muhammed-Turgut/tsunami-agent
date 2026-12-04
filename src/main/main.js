@@ -11,6 +11,8 @@ const { startMcpServer, DEFAULT_PORT } = require('./mcp-server');
 const discover = require('./discover');
 const setup = require('./setup');
 const { Usage } = require('./usage');
+const { Workspace } = require('./workspace');
+const { Attachments } = require('./attachments');
 
 // GNOME on Wayland restricts always-on-top and click-through windows, so run through XWayland.
 app.commandLine.appendSwitch('ozone-platform', 'x11');
@@ -32,6 +34,8 @@ const room = new Room();
 let memory = null; // created when the app is ready (needs the userData path)
 let settings = null; // same
 let usage = null; // same
+let attachments = null; // same
+const workspace = new Workspace(); // files the human shares with the agents
 let centerCovered = false;
 const PORT = Number(process.env.AGENT_ROOM_PORT) || DEFAULT_PORT;
 let mcpUrl = null;
@@ -251,8 +255,9 @@ function registerIpc() {
   });
 
   ipcMain.handle('room:get', () => roomView());
-  ipcMain.handle('room:post', (_e, text, to) => {
-    const msg = room.post('user', text, { to: to && to.length ? to : null });
+  ipcMain.handle('room:post', (_e, text, to, attachmentIds) => {
+    const atts = (attachmentIds || []).map((id) => attachments.public(attachments.get(id)));
+    const msg = room.post('user', text, { to: to && to.length ? to : null, attachments: atts });
     return { id: msg.id, recipients: Object.keys(msg.deliveries).length };
   });
   ipcMain.handle('history:sessions', () => memory.sessions());
@@ -260,6 +265,54 @@ function registerIpc() {
   ipcMain.handle('history:search', (_e, query) => memory.search(query, { limit: 200 }));
   ipcMain.handle('history:thread', (_e, id) => memory.thread(id));
   ipcMain.handle('history:stats', () => memory.stats());
+  // Attachments: files from drag and drop / paste (a path, or bytes when there is no file), or picked in a dialog.
+  ipcMain.handle('att:add', (_e, items) => {
+    const out = [];
+    for (const it of items || []) {
+      try {
+        out.push(attachments.add(it.path ? { path: String(it.path) } : { name: it.name, data: it.data }));
+      } catch (e) {
+        out.push({ error: `${it.name || path.basename(String(it.path || ''))}: ${e.message}` });
+      }
+    }
+    return out;
+  });
+  ipcMain.handle('att:pick', async () => {
+    const res = await dialog.showOpenDialog(control, { title: 'Mesaja dosya ekle', properties: ['openFile', 'multiSelections'] });
+    if (res.canceled) return [];
+    return res.filePaths.map((f) => {
+      try {
+        return attachments.add({ path: f });
+      } catch (e) {
+        return { error: `${path.basename(f)}: ${e.message}` };
+      }
+    });
+  });
+  ipcMain.handle('att:preview', (_e, id) => attachments.preview(id));
+  ipcMain.handle('ws:state', () => workspace.state());
+  ipcMain.handle('ws:open', async () => {
+    const res = await dialog.showOpenDialog(control, { title: 'Ajanlarla paylaşılacak dosyalar', properties: ['openFile', 'multiSelections'] });
+    const errors = [];
+    for (const f of res.canceled ? [] : res.filePaths) {
+      try {
+        workspace.open(f);
+      } catch (e) {
+        errors.push(`${path.basename(f)}: ${e.message}`);
+      }
+    }
+    return { ...workspace.state(), errors };
+  });
+  ipcMain.handle('ws:close', (_e, file) => (workspace.close(file), workspace.state()));
+  ipcMain.handle('ws:read', (_e, file) => workspace.read(file));
+  ipcMain.handle('ws:apply', (_e, id) => {
+    try {
+      workspace.apply(id);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+  ipcMain.handle('ws:reject', (_e, id) => (workspace.reject(id), workspace.state()));
   // Resume a past session: build a clean Markdown context, show it to the human, send it only after they confirm.
   ipcMain.handle('history:context', (_e, id, last) => {
     if (typeof memory.contextMarkdown !== 'function') throw new Error('bağlam üretici henüz yok (memory.contextMarkdown)');
@@ -329,7 +382,15 @@ app.whenReady().then(() => {
   settings = new Settings(app.getPath('userData'));
   memory = new Memory(path.join(app.getPath('userData'), 'memory'));
   usage = new Usage(app.getPath('userData'));
+  attachments = new Attachments(path.join(app.getPath('userData'), 'attachments'));
   room.on('usage', (agent, u) => usage.report(agent, u) && pushRoom());
+  workspace.on('change', () => control && !control.isDestroyed() && control.webContents.send('ws:update', workspace.state()));
+  workspace.on('proposal', (p) => room.system(`${p.agent}, ${p.name} için düzenleme önerdi (+${p.added} −${p.removed}). Onayın bekleniyor.`));
+  workspace.on('resolved', (p, how) => {
+    const said = { applied: 'uygulandı, dosyaya yazıldı', rejected: 'kullanıcı tarafından reddedildi', stale: 'geçersiz: dosya o arada değişti, ws_read ile yeniden oku' }[how];
+    if (room.agents.has(p.agentId)) room.post('system', `${p.name} için önerin (${p.id}) ${said}.`, { to: [p.agentId] });
+    else room.system(`${p.agent} önerisi (${p.name}) ${said}.`);
+  });
   setInterval(pushRoom, 10_000).unref(); // Claude Code transcripts grow without room events
   room.on('message', recordRoomMessage);
   control = createControl();
@@ -341,7 +402,7 @@ app.whenReady().then(() => {
   control.webContents.on('did-finish-load', () => applySettings());
 
   room.on('change', pushRoom);
-  startMcpServer(room, PORT, memory, { screenshot })
+  startMcpServer(room, PORT, memory, { screenshot, workspace, get attachments() { return attachments; } })
     .then(({ url }) => {
       mcpUrl = url;
       pushRoom();

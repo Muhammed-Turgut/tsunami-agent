@@ -19,7 +19,10 @@ To take part:
    messages pile up unread. Stop only when the human says "dur"/"stop", then call room_leave.
 (room_listen, room_ack and room_reply do the same steps separately, for clients that prefer them.)
 room_screenshot shows you the app window when you need to see the interface.
+room_attachment fetches files attached to messages sent to you.
+ws_list / ws_read / ws_propose_edit work on files the human shared in Quorum; edits are applied only after the human approves.
 room_history searches every saved past message (all sessions, room and web tabs) when you need earlier context.
+If a tool named here is missing from your tool list, call it through room_tool (tool: "list" shows all).
 If your host shows your token usage, pass it (cumulative for this session) in room_turn's "usage" now and then.`;
 
 const KEEP_LISTENING = 'Do not end your turn. Call room_turn again now.';
@@ -41,6 +44,14 @@ const USAGE = z
 
 function buildServer(room, memory, app = {}) {
   const server = new McpServer({ name: 'agent-room', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+  // Every tool is also kept here, so room_tool can call it by name: clients load the tool list once when they
+  // connect, and this stateless server cannot tell them it changed. New tools stay reachable without a reconnect.
+  const tools = new Map(); // name -> { schema, handler, description }
+  const registerTool = server.registerTool.bind(server);
+  server.registerTool = (name, def, handler) => {
+    tools.set(name, { schema: z.object(def.inputSchema || {}), handler, description: def.description });
+    return registerTool(name, def, handler);
+  };
 
   server.registerTool(
     'room_join',
@@ -77,7 +88,9 @@ function buildServer(room, memory, app = {}) {
       if (reply && reply.trim()) room.reply(agent_id, reply, reply_to);
       const messages = await room.listen(agent_id, (timeout_s ?? LISTEN_DEFAULT_S) * 1000, extra?.signal);
       if (messages.length) room.ack(agent_id, messages.map((m) => m.id));
-      return text({ messages, next: messages.length ? `Answer via room_turn's "reply" if useful. ${KEEP_LISTENING}` : `No new messages. ${KEEP_LISTENING}` });
+      const result = text({ messages, next: messages.length ? `Answer via room_turn's "reply" if useful. ${KEEP_LISTENING}` : `No new messages. ${KEEP_LISTENING}` });
+      result.content.push(...(await inlineImages(messages)));
+      return result;
     },
   );
 
@@ -167,6 +180,106 @@ function buildServer(room, memory, app = {}) {
   );
 
   server.registerTool(
+    'room_attachment',
+    {
+      description:
+        'Get a file attached to a room message you received (messages list them as attachments: [{id, name, kind}]). ' +
+        'Images come back as pictures; PDF and office documents as text/Markdown; text files as text.',
+      inputSchema: { agent_id: z.string(), id: z.string().describe('attachment id') },
+    },
+    async ({ agent_id, id }) => {
+      if (!app.attachments) return text('attachments are not available');
+      try {
+        if (!room.canSee(agent_id, id)) return text({ error: 'this attachment was not sent to you' });
+        const c = await app.attachments.content(id);
+        if (c.kind === 'image') return { content: [{ type: 'text', text: c.name }, { type: 'image', data: c.data, mimeType: c.mime }] };
+        return text({ name: c.name, chars: c.chars, truncated: c.truncated, text: c.text });
+      } catch (e) {
+        return text({ error: e.message });
+      }
+    },
+  );
+
+  // ---- shared files: only what the human opened in Quorum; edits are proposals the human applies ----
+  const ws = app.workspace;
+  const wsTool = (fn) => async (args) => {
+    if (!ws) return text('shared files are not available');
+    try {
+      return text(await fn(args));
+    } catch (e) {
+      return text({ error: e.message });
+    }
+  };
+
+  server.registerTool(
+    'ws_list',
+    {
+      description:
+        'List the files the human shared in Quorum (path, lines, hash) and pending edit proposals. ' +
+        'Only these files can be read; there is no access to anything else on the machine.',
+      inputSchema: {},
+    },
+    wsTool(() => {
+      const s = ws.state();
+      return {
+        files: s.files,
+        pending: s.proposals.map((p) => ({ id: p.id, agent: p.agent, file: p.name, added: p.added, removed: p.removed })),
+        note: s.files.length ? 'Use ws_read, then ws_propose_edit with the hash you read.' : 'No file is shared yet: ask the human to open one in Quorum (Dosyalar > Dosya aç).',
+      };
+    }),
+  );
+
+  server.registerTool(
+    'ws_read',
+    {
+      description: 'Read a shared file (or a line range of it, to save tokens). Returns its text and hash; pass the hash to ws_propose_edit.',
+      inputSchema: {
+        path: z.string().describe('Path or file name as ws_list gives it'),
+        from_line: z.number().int().min(1).optional(),
+        to_line: z.number().int().min(1).optional(),
+      },
+    },
+    wsTool(({ path: p, from_line, to_line }) => ws.read(p, from_line ?? 1, to_line ?? Infinity)),
+  );
+
+  server.registerTool(
+    'ws_propose_edit',
+    {
+      description:
+        'Propose replacing old_text (must occur exactly once) with new_text in a shared file. Nothing is written: the human sees ' +
+        'the diff in Quorum and clicks Uygula or Reddet; you get a room message with the outcome.',
+      inputSchema: {
+        agent_id: z.string(),
+        path: z.string(),
+        old_text: z.string().min(1),
+        new_text: z.string(),
+        base_hash: z.string().describe('hash from your last ws_read of this file'),
+      },
+    },
+    wsTool(({ agent_id, path: p, old_text, new_text, base_hash }) => {
+      const pr = ws.proposeEdit(room.require(agent_id), p, old_text, new_text, base_hash);
+      return { proposal_id: pr.id, added: pr.added, removed: pr.removed, status: 'waiting for the human to apply or reject', next: KEEP_LISTENING };
+    }),
+  );
+
+  server.registerTool(
+    'ws_propose_write',
+    {
+      description: 'Propose new full content for a shared file (for large rewrites; prefer ws_propose_edit). The human applies or rejects it.',
+      inputSchema: {
+        agent_id: z.string(),
+        path: z.string(),
+        content: z.string(),
+        base_hash: z.string().describe('hash from your last ws_read of this file'),
+      },
+    },
+    wsTool(({ agent_id, path: p, content, base_hash }) => {
+      const pr = ws.proposeWrite(room.require(agent_id), p, content, base_hash);
+      return { proposal_id: pr.id, added: pr.added, removed: pr.removed, status: 'waiting for the human to apply or reject', next: KEEP_LISTENING };
+    }),
+  );
+
+  server.registerTool(
     'room_leave',
     {
       description: 'Leave the room. Call only when the human tells you to stop.',
@@ -175,6 +288,49 @@ function buildServer(room, memory, app = {}) {
     async ({ agent_id }) => {
       room.leave(agent_id);
       return text('left');
+    },
+  );
+
+  // Pictures attached to delivered messages go straight into the room_turn result, so every client sees them
+  // without another tool call (a few per turn; larger files stay behind room_attachment).
+  async function inlineImages(messages) {
+    if (!app.attachments) return [];
+    const out = [];
+    for (const m of messages) {
+      for (const a of m.attachments || []) {
+        if (a.kind !== 'image' || a.size > 1_500_000 || out.length >= 8) continue;
+        try {
+          const c = await app.attachments.content(a.id);
+          out.push({ type: 'text', text: `attachment ${a.id} (${a.name}) of message ${m.id}:` }, { type: 'image', data: c.data, mimeType: c.mime });
+        } catch {}
+      }
+    }
+    return out;
+  }
+
+  server.registerTool(
+    'room_tool',
+    {
+      description:
+        'Call any agent-room tool by name, with its arguments. Use it when a tool you need (for example ws_read, room_attachment, ' +
+        'room_screenshot) is missing from your tool list: your client loaded the list before that tool existed. ' +
+        'Give tool: "list" to see every tool with its arguments.',
+      inputSchema: {
+        tool: z.string().describe('Tool name, or "list"'),
+        args: z.record(z.any()).optional().describe('The arguments of that tool'),
+      },
+    },
+    async ({ tool, args }, extra) => {
+      if (tool === 'list') {
+        return text(
+          [...tools].filter(([n]) => n !== 'room_tool').map(([name, t]) => ({ name, description: t.description, args: Object.keys(t.schema.shape) })),
+        );
+      }
+      const t = tools.get(tool);
+      if (!t || tool === 'room_tool') return text({ error: `unknown tool: ${tool}. Call room_tool with tool: "list".` });
+      const parsed = t.schema.safeParse(args || {});
+      if (!parsed.success) return text({ error: `bad arguments for ${tool}: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}` });
+      return t.handler(parsed.data, extra);
     },
   );
 
@@ -203,7 +359,7 @@ function readJson(req) {
   });
 }
 
-// app.screenshot(): Promise<[{label, data (base64 JPEG)}]>, given by main.js (needs Electron).
+// app.screenshot(): Promise<[{label, data (base64 JPEG)}]>, given by main.js (needs Electron). app.workspace: shared files.
 function startMcpServer(room, port = DEFAULT_PORT, memory = null, app = {}) {
   const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
 
