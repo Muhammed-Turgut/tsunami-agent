@@ -1,0 +1,18 @@
+{
+  "name": "agent-room",
+  "version": "0.1.0",
+  "description": "Desktop room for talking to several AI agents at once (web mode + MCP mode) with a screen-border overlay.",
+  "main": "src/main/main.js",
+  "private": true,
+  "scripts": {
+    "start": "ELECTRON_OZONE_PLATFORM_HINT=x11 electron . --ozone-platform=x11 --enable-transparent-visuals",
+    "demo": "ELECTRON_OZONE_PLATFORM_HINT=x11 electron . --ozone-platform=x11 --enable-transparent-visuals --demo"
+  },
+  "devDependencies": {
+    "electron": "^38.8.6"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

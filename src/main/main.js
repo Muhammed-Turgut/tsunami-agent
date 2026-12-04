@@ -1,0 +1,325 @@
+const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, dialog, shell } = require('electron');
+const path = require('path');
+const state = require('./state');
+const { SITES } = require('./sites');
+const { WebMode } = require('./webmode');
+const { Room } = require('./room');
+const { Memory } = require('./memory');
+const { Settings } = require('./settings');
+const { startMcpServer, DEFAULT_PORT } = require('./mcp-server');
+const discover = require('./discover');
+const setup = require('./setup');
+
+// GNOME on Wayland restricts always-on-top and click-through windows, so run through XWayland.
+app.commandLine.appendSwitch('ozone-platform', 'x11');
+app.commandLine.appendSwitch('enable-transparent-visuals');
+
+// Drop the Electron/app tokens from the user agent: some sign-in pages refuse embedded browsers.
+app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|agent-room)\/\S+/g, '');
+require('./google-login').installGoogleLoginFix(app);
+
+const DEMO = process.argv.includes('--demo');
+const NO_OVERLAY = process.argv.includes('--no-overlay');
+
+let control = null;
+let web = null;
+let mode = 'web';
+let webTargets = [];
+
+const room = new Room();
+let memory = null; // created when the app is ready (needs the userData path)
+let settings = null; // same
+let centerCovered = false;
+const PORT = Number(process.env.AGENT_ROOM_PORT) || DEFAULT_PORT;
+let mcpUrl = null;
+let mcpError = null;
+let running = [];
+
+// Which frame color each agent app gets.
+const CLIENT_AGENT = { 'claude-code': 'claude', antigravity: 'gemini', 'gemini-cli': 'gemini', codex: 'chatgpt', cursor: 'cursor', 'copilot-cli': 'copilot' };
+
+const OPACITY_STEP = 0.05;
+
+// BrowserWindow.setOpacity() does nothing on Linux, so opacity is done in the pages:
+// the control page fades itself (the window is transparent) and every site view gets CSS.
+function setOpacity(value) {
+  return applySettings({ opacity: value }).opacity;
+}
+
+// Saves a change and applies it everywhere: site views, memory, and the control page.
+function applySettings(patch = {}) {
+  const s = settings.set(patch);
+  web.setOpacity(s.opacity);
+  web.setFrame(s.frameWidth);
+  memory.enabled = s.history;
+  if (control && !control.isDestroyed()) {
+    control.webContents.send('settings:changed', s);
+    control.webContents.send('opacity:changed', s.opacity);
+  }
+  pushFrame();
+  return s;
+}
+
+// Site views are drawn above the page, so they are hidden while history or settings covers the center.
+function refreshWebVisible() {
+  web.setVisible(mode === 'web' && !centerCovered);
+}
+
+const USER = { channel: 'user', name: 'Sen' };
+const siteWho = (id) => ({ channel: 'web', client: id, name: state.AGENTS[id]?.name ?? id });
+
+// Every room message goes into the graph memory.
+function recordRoomMessage(msg, { sender, recipients }) {
+  const from =
+    msg.from === 'user' ? USER
+    : msg.kind === 'system' ? { channel: 'system', name: 'sistem' }
+    : { channel: 'agent', name: sender?.name ?? msg.fromName, client: sender?.client };
+  memory.record({
+    ref: msg.id,
+    channel: 'room',
+    kind: msg.kind,
+    from,
+    to: recipients.filter(Boolean).map((a) => ({ channel: 'agent', name: a.name, client: a.client })),
+    text: msg.text,
+    ts: msg.ts,
+    replyToRef: msg.replyTo,
+  });
+  if (control && !control.isDestroyed()) control.webContents.send('history:changed');
+}
+
+// The frame shows web-mode targets in web mode, and listening agents in MCP mode.
+function updateActive() {
+  if (DEMO) return;
+  if (mode === 'web') return state.setActive(webTargets);
+  const listening = room.snapshot().agents.filter((a) => a.status === 'listening');
+  state.setActive([...new Set(listening.map((a) => CLIENT_AGENT[a.client]).filter(Boolean))]);
+}
+
+function roomView() {
+  return { ...room.snapshot(), running, mcpUrl, mcpError };
+}
+
+let pushTimer = null;
+function pushRoom() {
+  if (pushTimer) return;
+  pushTimer = setTimeout(() => {
+    pushTimer = null;
+    if (control && !control.isDestroyed()) control.webContents.send('room:update', roomView());
+    updateActive();
+  }, 100);
+}
+
+// The colored frame is drawn by the control page around the content area (see renderer/control/frame.js).
+function pushFrame() {
+  if (control && !control.isDestroyed()) {
+    control.webContents.send('frame:colors', NO_OVERLAY || !settings.get().frame ? [] : state.colorsFor(state.getActive()));
+  }
+}
+
+// A transparent frameless window on X11 can collapse to 0x0 at the top-left corner when it leaves
+// fullscreen or maximize. Remember the last normal bounds and put them back when that happens.
+function guardBounds(win) {
+  let normal = win.getBounds();
+  const save = () => {
+    const b = win.getBounds();
+    if (!win.isMaximized() && !win.isFullScreen() && b.width > 200 && b.height > 200) normal = b;
+  };
+  const check = () => {
+    if (win.isDestroyed() || win.isFullScreen()) return;
+    const b = win.getBounds();
+    if (b.width >= 200 && b.height >= 200) return;
+    // It can still claim to be maximized while 0x0: drop that state, restore, then maximize again.
+    const wasMax = win.isMaximized();
+    if (wasMax) win.unmaximize();
+    win.setBounds(normal);
+    if (wasMax) setTimeout(() => !win.isDestroyed() && win.maximize(), 100);
+  };
+  win.on('resized', save);
+  win.on('moved', save);
+  win.on('will-resize', save);
+  win.on('maximize', save);
+  win.on('enter-full-screen', save);
+  for (const ev of ['leave-full-screen', 'unmaximize', 'restore']) {
+    win.on(ev, () => {
+      setTimeout(check, 100);
+      setTimeout(check, 500);
+    });
+  }
+}
+
+function createControl() {
+  const win = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    title: 'agent-room',
+    // No OS title bar; the top bar in control.css is the drag area and holds the window buttons.
+    frame: false,
+    // Transparent so the bars can be see-through; the site views stay opaque.
+    transparent: true,
+    backgroundColor: '#00000000',
+    webPreferences: { preload: path.join(__dirname, '../preload/control.js') },
+  });
+  // No File/Edit/View/Window/Help bar.
+  win.removeMenu();
+  guardBounds(win);
+  win.loadFile(path.join(__dirname, '../renderer/control/index.html'));
+  return win;
+}
+
+function registerIpc() {
+  ipcMain.handle('sites:list', () =>
+    Object.keys(SITES).map((id) => ({ id, name: state.AGENTS[id].name, color: state.AGENTS[id].colors[0] })),
+  );
+  ipcMain.handle('mode:set', (_e, next) => {
+    mode = next === 'mcp' ? 'mcp' : 'web';
+    refreshWebVisible();
+    updateActive();
+  });
+  ipcMain.handle('web:show', (_e, id) => web.show(id));
+  ipcMain.handle('web:reload', (_e, id) => web.reload(id));
+  ipcMain.handle('web:send', async (_e, ids, text) => {
+    const results = await web.send(ids, text);
+    const sent = results.filter((r) => r.ok).map((r) => siteWho(r.id));
+    if (sent.length) memory.record({ channel: 'web', from: USER, to: sent, text });
+    return results;
+  });
+  ipcMain.handle('web:relay', async (_e, fromId, ids) => {
+    const reply = await web.lastReply(fromId);
+    if (!reply.ok) return [{ id: fromId, ok: false, error: reply.error }];
+    const text = `[${state.AGENTS[fromId].name} cevabı]:\n${reply.text}`;
+    const to = ids.filter((id) => id !== fromId);
+    const results = await web.send(to, text);
+    // The site's reply is only seen when it is relayed, so record it here, then the forwarded copy.
+    const original = memory.record({ channel: 'web', from: siteWho(fromId), to: [USER], text: reply.text });
+    const sent = results.filter((r) => r.ok).map((r) => siteWho(r.id));
+    if (sent.length) memory.record({ channel: 'web', kind: 'relay', from: siteWho(fromId), to: sent, text: reply.text, relayOfRef: original });
+    return results;
+  });
+  ipcMain.handle('win:control', (e, action) => {
+    const w = BrowserWindow.fromWebContents(e.sender);
+    if (!w) return;
+    if (action === 'minimize') w.minimize();
+    else if (action === 'maximize') (w.isMaximized() ? w.unmaximize() : w.maximize());
+    else if (action === 'close') w.close();
+  });
+  ipcMain.handle('opacity:set', (_e, value) => setOpacity(value));
+  ipcMain.handle('settings:get', () => ({ ...settings.get(), mcpUrl, mcpError, dataDir: app.getPath('userData') }));
+  ipcMain.handle('settings:set', (_e, patch) => applySettings(patch));
+  // History or settings covers the center: the site view (drawn above the page) must hide.
+  ipcMain.handle('view:covered', (_e, covered) => {
+    centerCovered = !!covered;
+    refreshWebVisible();
+  });
+  // Side panel widths in px, so the site view sits between them.
+  ipcMain.handle('layout:sides', (_e, left, right) => web.setSides(Number(left) || 0, Number(right) || 0));
+  ipcMain.handle('logos:list', () => {
+    try {
+      return require('fs').readdirSync(path.join(__dirname, '../renderer/control/logos'));
+    } catch {
+      return [];
+    }
+  });
+  ipcMain.handle('settings:openFolder', () => shell.openPath(path.dirname(memory.file)));
+  ipcMain.handle('targets:set', (_e, ids) => {
+    webTargets = ids;
+    updateActive();
+  });
+
+  ipcMain.handle('room:get', () => roomView());
+  ipcMain.handle('room:post', (_e, text, to) => {
+    const msg = room.post('user', text, { to: to && to.length ? to : null });
+    return { id: msg.id, recipients: Object.keys(msg.deliveries).length };
+  });
+  ipcMain.handle('history:sessions', () => memory.sessions());
+  ipcMain.handle('history:session', (_e, id) => memory.messagesOf(id));
+  ipcMain.handle('history:search', (_e, query) => memory.search(query, { limit: 200 }));
+  ipcMain.handle('history:thread', (_e, id) => memory.thread(id));
+  ipcMain.handle('history:stats', () => memory.stats());
+  ipcMain.handle('room:kick', (_e, agentId) => room.leave(agentId));
+  ipcMain.handle('setup:invite', (_e, client) => {
+    const text = setup.invite(client);
+    clipboard.writeText(text);
+    return text;
+  });
+  ipcMain.handle('setup:nudge', (_e, agentId) => {
+    const text = setup.nudge(agentId);
+    clipboard.writeText(text);
+    return text;
+  });
+  ipcMain.handle('setup:install', async (_e, client) => {
+    if (!mcpUrl) throw new Error('MCP sunucusu çalışmıyor');
+    const plan = setup.describe(client, mcpUrl);
+    const { response } = await dialog.showMessageBox(control, {
+      type: 'question',
+      buttons: ['Uygula', 'Vazgeç'],
+      defaultId: 1,
+      cancelId: 1,
+      title: `${setup.TARGETS[client].name} bağlantısı`,
+      message: `${setup.TARGETS[client].name} agent-room'a bağlansın mı?`,
+      detail: plan,
+    });
+    if (response !== 0) return { ok: false, message: 'vazgeçildi' };
+    try {
+      return { ok: true, message: await setup.install(client, mcpUrl) };
+    } catch (e) {
+      return { ok: false, message: e.message };
+    }
+  });
+}
+
+// One instance only: a second copy would fight over the site profiles and the global shortcuts.
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!control) return;
+    if (control.isMinimized()) control.restore();
+    control.focus();
+  });
+}
+
+app.whenReady().then(() => {
+  if (!gotLock) return;
+  settings = new Settings(app.getPath('userData'));
+  memory = new Memory(path.join(app.getPath('userData'), 'memory'));
+  room.on('message', recordRoomMessage);
+  control = createControl();
+  web = new WebMode(control);
+  registerIpc();
+  control.on('closed', () => app.quit());
+
+  state.onChange(pushFrame);
+  control.webContents.on('did-finish-load', () => applySettings());
+
+  room.on('change', pushRoom);
+  startMcpServer(room, PORT, memory)
+    .then(({ url }) => {
+      mcpUrl = url;
+      pushRoom();
+    })
+    .catch((e) => {
+      mcpError = e.code === 'EADDRINUSE' ? `Port ${PORT} kullanımda (AGENT_ROOM_PORT ile değiştir)` : e.message;
+      pushRoom();
+    });
+  const rescan = () => {
+    running = discover.scan();
+    pushRoom();
+  };
+  rescan();
+  setInterval(rescan, 5000);
+  if (DEMO) state.startDemo(5000);
+
+  const shortcuts = {
+    'Control+Alt+Q': () => app.quit(),
+    'Control+Alt+Up': () => setOpacity(settings.get().opacity + OPACITY_STEP),
+    'Control+Alt+Down': () => setOpacity(settings.get().opacity - OPACITY_STEP),
+  };
+  for (const [key, fn] of Object.entries(shortcuts)) {
+    if (!globalShortcut.register(key, fn)) console.warn(`${key} kaydedilemedi`);
+  }
+});
+
+app.on('will-quit', () => globalShortcut.unregisterAll());
+process.on('SIGINT', () => app.quit());
+process.on('SIGTERM', () => app.quit());
