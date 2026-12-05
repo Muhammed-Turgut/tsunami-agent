@@ -1,5 +1,13 @@
 const api = window.agentRoom;
 const $ = (id) => document.getElementById(id);
+// The same page runs in the settings window (?window=settings): there it shows only the settings.
+const PAGE = new URLSearchParams(location.search);
+const SETTINGS_WINDOW = PAGE.get('window') === 'settings';
+if (SETTINGS_WINDOW) {
+  document.body.classList.add('settings-window');
+  document.title = 'Quorum: Ayarlar';
+  document.querySelector('.brand span').textContent = 'Ayarlar';
+}
 
 const promptEl = $('prompt');
 const statusEl = $('status');
@@ -63,19 +71,96 @@ function logo(key, { name, size = '', status = null } = {}) {
 
 // ---- Layout: side panels ----
 
-const LEFT_W = 264;
-const RIGHT_W = 280;
+const SIZE = {
+  left: { def: 264, min: 180, max: 560 },
+  right: { def: 280, min: 200, max: 600 },
+};
+const MIN_CENTER = 360; // the chat / site view never gets narrower than this
 let panels = { left: true, right: true };
+let widths = { left: SIZE.left.def, right: SIZE.right.def, stage: 0 }; // stage 0: automatic
+
+// Keeps a side panel in range and leaves room for the center.
+function clampSide(side, w) {
+  const other = side === 'left' ? (panels.right ? widths.right : 0) : panels.left ? widths.left : 0;
+  const max = Math.min(SIZE[side].max, window.innerWidth - other - MIN_CENTER);
+  return Math.round(Math.max(SIZE[side].min, Math.min(max, w)));
+}
 
 function applyPanels() {
   document.body.classList.toggle('no-left', !panels.left);
   document.body.classList.toggle('no-right', !panels.right);
   $('toggle-left').classList.toggle('on', panels.left);
   $('toggle-right').classList.toggle('on', panels.right);
-  api.setSides(panels.left ? LEFT_W : 0, panels.right ? RIGHT_W : 0);
+  document.documentElement.style.setProperty('--left', `${widths.left}px`);
+  document.documentElement.style.setProperty('--right', `${widths.right}px`);
+  api.setSides(panels.left ? widths.left : 0, panels.right ? widths.right : 0);
+  applyStageWidth();
 }
-document.documentElement.style.setProperty('--left', `${LEFT_W}px`);
-document.documentElement.style.setProperty('--right', `${RIGHT_W}px`);
+
+function applyStageWidth() {
+  const stage = $('voice-stage');
+  if (!stage) return;
+  const body = $('mcp-body');
+  let w = widths.stage;
+  if (w && body?.clientWidth) w = Math.max(220, Math.min(body.clientWidth - 280, w));
+  stage.classList.toggle('fixed', !!w);
+  stage.style.width = w ? `${w}px` : '';
+}
+
+// Drag a .resizer: the width follows the pointer and is saved when the button is let go.
+function startResize(e) {
+  const handle = e.currentTarget;
+  const side = handle.dataset.side;
+  if (e.button !== 0) return;
+  e.preventDefault();
+  handle.setPointerCapture(e.pointerId);
+  handle.classList.add('drag');
+  document.body.classList.add('resizing');
+  const startX = e.clientX;
+  const start = side === 'stage' ? $('voice-stage').getBoundingClientRect().width : widths[side];
+  let frame = 0;
+  const move = (ev) => {
+    const dx = ev.clientX - startX;
+    if (side === 'stage') widths.stage = Math.round(start + dx);
+    else widths[side] = clampSide(side, start + (side === 'left' ? dx : -dx));
+    if (!frame) frame = requestAnimationFrame(() => ((frame = 0), applyPanels()));
+  };
+  const end = () => {
+    handle.removeEventListener('pointermove', move);
+    handle.removeEventListener('pointerup', end);
+    handle.removeEventListener('pointercancel', end);
+    handle.classList.remove('drag');
+    document.body.classList.remove('resizing');
+    if (side === 'stage') {
+      applyStageWidth();
+      widths.stage = parseInt($('voice-stage').style.width, 10) || 0;
+    }
+    applyPanels();
+    api.setSettings({ leftWidth: widths.left, rightWidth: widths.right, stageWidth: widths.stage });
+  };
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+}
+
+document.querySelectorAll('.resizer').forEach((h) => {
+  h.addEventListener('pointerdown', startResize);
+  h.addEventListener('dblclick', () => {
+    const side = h.dataset.side;
+    widths[side] = side === 'stage' ? 0 : SIZE[side].def;
+    applyPanels();
+    api.setSettings({ leftWidth: widths.left, rightWidth: widths.right, stageWidth: widths.stage });
+  });
+});
+window.addEventListener('resize', () => {
+  const l = clampSide('left', widths.left);
+  const r = clampSide('right', widths.right);
+  if (l !== widths.left || r !== widths.right) {
+    widths.left = l;
+    widths.right = r;
+  }
+  applyPanels();
+});
 $('toggle-left').addEventListener('click', () => api.setSettings({ leftPanel: !panels.left }));
 $('toggle-right').addEventListener('click', () => api.setSettings({ rightPanel: !panels.right }));
 
@@ -84,6 +169,7 @@ $('toggle-right').addEventListener('click', () => api.setSettings({ rightPanel: 
 let cover = null; // null | 'history' | 'settings' | 'file'
 
 function setCover(next) {
+  if (SETTINGS_WINDOW) next = 'settings'; // the settings window shows nothing else
   cover = next;
   $('history-view').hidden = cover !== 'history';
   $('settings-panel').hidden = cover !== 'settings';
@@ -95,14 +181,35 @@ function setCover(next) {
   document.body.classList.toggle('file-open', cover === 'file');
   if (cover !== 'history') markSession(null);
   if (typeof renderWsFiles === 'function') renderWsFiles();
+  if (typeof placeComposer === 'function' && $('chat-col')) placeComposer();
   api.setCovered(!!cover);
 }
 
 document.addEventListener('keydown', (e) => {
+  if (SETTINGS_WINDOW) {
+    if (e.key === 'Escape' && !e.target.closest?.('select, textarea, input:not([type="range"]):not([type="checkbox"])')) window.close();
+    return;
+  }
   if (e.key === 'Escape' && cover && !mention) setCover(null);
+  else if (e.key === 'Escape' && !cover && !mention && voiceState.speaking && api.voice?.stop) {
+    api.voice.stop().catch(() => {});
+  }
 });
 
 // ---- Mode: Web / MCP ----
+
+// In the room (MCP mode) the composer sits at the bottom of the chat column, so with the stage open it is
+// under the chat only. In web mode, and while a shared file is open, it is the bar under the center.
+const bottomEl = $('bottom');
+const bottomHome = bottomEl.parentNode;
+const bottomNext = bottomEl.nextSibling;
+function placeComposer() {
+  const inChat = mode === 'mcp' && !cover && !SETTINGS_WINDOW;
+  const col = $('chat-col');
+  if (inChat && bottomEl.parentNode !== col) col.append(bottomEl);
+  else if (!inChat && bottomEl.parentNode !== bottomHome) bottomHome.insertBefore(bottomEl, bottomNext);
+  document.body.classList.toggle('composer-in-chat', inChat);
+}
 
 function setMode(next) {
   mode = next;
@@ -115,6 +222,7 @@ function setMode(next) {
   $('right-mcp').hidden = mode !== 'mcp';
   api.setMode(mode);
   if (cover) setCover(null);
+  placeComposer();
 }
 document.querySelectorAll('.modeswitch button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 
@@ -522,6 +630,8 @@ function renderRoom(view) {
   renderUsage();
   if (!$('resume-card').hidden) renderResumeTo();
   renderFeed();
+  if (typeof renderVoiceStage === 'function') renderVoiceStage();
+  if (typeof renderVoiceAgents === 'function') renderVoiceAgents();
 }
 
 api.onRoom(renderRoom);
@@ -808,8 +918,10 @@ function showSettings(s) {
   sendBtn.title = `İşaretli hepsine gönder (${s.sendKey === 'enter' ? 'Enter' : 'Ctrl+Enter'})`;
   document.documentElement.style.setProperty('--frame', `${s.frameWidth}px`);
   window.frameSettings?.({ speed: s.frameSpeed });
-  if (s.leftPanel !== panels.left || s.rightPanel !== panels.right || !applyPanels.done) {
+  const sized = s.leftWidth !== widths.left || s.rightWidth !== widths.right || s.stageWidth !== widths.stage;
+  if (s.leftPanel !== panels.left || s.rightPanel !== panels.right || sized || !applyPanels.done) {
     panels = { left: s.leftPanel, right: s.rightPanel };
+    if (!document.body.classList.contains('resizing')) widths = { left: s.leftWidth, right: s.rightWidth, stage: s.stageWidth };
     applyPanels();
     applyPanels.done = true;
   }
@@ -828,6 +940,12 @@ function showSettings(s) {
   $('set-screenshots').checked = s.screenshots;
   $('set-screenshot-web').checked = s.screenshotWeb;
   $('set-screenshot-web').disabled = !s.screenshots;
+  if (typeof s.voiceEnabled === 'boolean') renderVoice({ enabled: s.voiceEnabled });
+  if (s.voiceEngine) $('set-voice-engine').value = s.voiceEngine;
+  if (s.voiceEngine && voiceOpts && s.voiceEngine !== voiceOpts.engineChoice) {
+    voiceOpts.engineChoice = s.voiceEngine;
+    loadVoiceOptions(); // the voice list depends on the engine
+  }
 }
 
 // ---- Token usage: live counts per agent app, and used / remaining against the limit set here ----
@@ -999,10 +1117,13 @@ async function openSettings() {
   showSettings(s);
   $('set-data-dir').textContent = `${s.dataDir}/memory`;
   $('set-mcp').textContent = s.mcpError ? `hata: ${s.mcpError}` : s.mcpUrl || 'başlıyor…';
+  loadVoiceOptions();
 }
 
-$('settings-btn').addEventListener('click', () => (cover === 'settings' ? setCover(null) : openSettings()));
-$('settings-close').addEventListener('click', () => setCover(null));
+$('settings-btn').addEventListener('click', () => api.openSettingsWindow());
+$('settings-close').addEventListener('click', () => (SETTINGS_WINDOW ? window.close() : setCover(null)));
+api.onSettingsWindow?.((open) => $('settings-btn').classList.toggle('on', !!open));
+api.onSettingsFocus?.((client) => focusVoiceRow(client));
 
 const bind = (id, ev, read) => $(id).addEventListener(ev, () => api.setSettings(read($(id))));
 bind('set-opacity', 'input', (e) => ({ opacity: 1 - e.value / 100 }));
@@ -1013,11 +1134,13 @@ bind('set-send-key', 'change', (e) => ({ sendKey: e.value }));
 bind('set-history', 'change', (e) => ({ history: e.checked }));
 bind('set-screenshots', 'change', (e) => ({ screenshots: e.checked }));
 bind('set-screenshot-web', 'change', (e) => ({ screenshotWeb: e.checked }));
+bind('set-voice-engine', 'change', (e) => ({ voiceEngine: e.value }));
 $('set-open-folder').addEventListener('click', () => api.openDataFolder());
 
 api.onSettings(showSettings);
 
 function showOpacity(v) {
+  if (SETTINGS_WINDOW) return; // only the main window is see-through
   // The window is transparent, so fading the page fades the bars and the panels.
   document.documentElement.style.opacity = v;
 }
@@ -1455,11 +1578,324 @@ function renderMessageAttachments(list) {
   return wrap;
 }
 
+// ---- Voice (TTS) & Discord Stage ----
+
+let voiceState = { enabled: false, speaking: null, speakingClient: null, waitingFor: null, order: [], queue: 0, engine: null, error: null };
+let stagePref = null; // null = follow voiceState.enabled, true/false = manual override
+
+function stageActive() {
+  return stagePref === null ? !!voiceState.enabled : stagePref;
+}
+
+function orderedStageAgents() {
+  const agents = roomState.agents || [];
+  const order = Array.isArray(voiceState.order) && voiceState.order.length
+    ? voiceState.order
+    : ['claude-code', 'antigravity', 'copilot-cli'];
+  const rank = (c) => {
+    const i = order.indexOf(c);
+    return i === -1 ? 999 : i;
+  };
+  return [...agents].sort((a, b) => rank(a.client) - rank(b.client) || a.name.localeCompare(b.name, 'tr'));
+}
+
+function renderVoiceStage() {
+  const body = $('mcp-body');
+  const stage = $('voice-stage');
+  const grid = $('stage-grid');
+  const sub = $('stage-sub');
+  const btn = $('toggle-stage');
+  const show = stageActive();
+  if (btn) {
+    btn.classList.toggle('on', show);
+    btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+  }
+  if (!body || !stage || !grid) return;
+  body.classList.toggle('stage-on', show);
+  stage.hidden = !show;
+  if (show) applyStageWidth();
+  if (!show) return;
+
+  const agents = orderedStageAgents();
+  if (sub) {
+    sub.textContent = voiceState.speaking
+      ? `Konuşuyor: ${voiceState.speaking}`
+      : voiceState.waitingFor
+        ? `Sıra bekleniyor: ${KNOWN[voiceState.waitingFor]?.name || voiceState.waitingFor}`
+        : `${agents.length} ajan odada`;
+  }
+
+  if (!agents.length) {
+    grid.replaceChildren(el('div', 'empty-state', 'Odada ajan yok. Sağ panelden bir ajanı bağla.'));
+    return;
+  }
+
+  const cards = agents.map((a, idx) => {
+    const info = KNOWN[a.client] || {};
+    const color = info.color || '#3a3e44';
+    const isSpeaking =
+      (voiceState.speakingClient && voiceState.speakingClient === a.client) ||
+      (voiceState.speaking && voiceState.speaking === a.name);
+    const isWaiting = !isSpeaking && voiceState.waitingFor && voiceState.waitingFor === a.client;
+
+    const card = el('div', `stage-card${isSpeaking ? ' speaking' : ''}${isWaiting ? ' waiting' : ''}`);
+    card.style.setProperty('--c', color);
+
+    const top = el('div', 'stage-card-top');
+    top.append(el('span', 'stage-rank', `#${idx + 1}`));
+    if (isSpeaking) {
+      const bars = el('span', 'stage-eq');
+      bars.append(el('i'), el('i'), el('i'));
+      top.append(bars);
+    } else if (isWaiting) {
+      top.append(el('span', 'stage-wait', 'Düşünüyor…'));
+    }
+    const vb = el('button', 'stage-voice-btn');
+    vb.type = 'button';
+    vb.title = 'Sesini değiştir';
+    vb.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
+    vb.addEventListener('click', () => openVoiceEditor(a.client));
+    top.append(vb);
+
+    const center = el('div', 'stage-card-center');
+    center.append(logo(a.client, { name: a.name, size: 'xl', status: a.status }));
+
+    const foot = el('div', 'stage-card-foot');
+    const nameEl = el('b', null, a.name);
+    const stText = isSpeaking
+      ? 'Konuşuyor'
+      : isWaiting
+        ? 'Sırası geldi'
+        : a.status === 'listening'
+          ? 'Dinliyor'
+          : 'Bağlı';
+    foot.append(nameEl, el('span', 'stage-st', stText));
+
+    card.append(top, center, foot);
+    return card;
+  });
+
+  grid.replaceChildren(...cards);
+}
+
+function renderVoice(patch) {
+  if (patch && typeof patch === 'object') {
+    voiceState = { ...voiceState, ...patch };
+  }
+  const btn = $('toggle-voice');
+  if (btn) {
+    btn.classList.toggle('on', !!voiceState.enabled);
+    btn.setAttribute('aria-pressed', voiceState.enabled ? 'true' : 'false');
+    btn.title = voiceState.error
+      ? `Sesli okuma hatası: ${voiceState.error}`
+      : voiceState.enabled
+        ? 'Sesli okuma açık (kapatmak için tıkla)'
+        : 'Sesli okuma kapalı (açmak için tıkla)';
+  }
+  const chk = $('set-voice-enabled');
+  if (chk) chk.checked = !!voiceState.enabled;
+  const stEl = $('set-voice-status');
+  if (stEl) {
+    stEl.textContent = voiceState.error
+      ? `Hata: ${voiceState.error}`
+      : voiceState.speaking
+        ? `Şu an konuşuyor: ${voiceState.speaking}`
+        : voiceState.engineChoice === 'supertonic' && voiceState.engine !== 'supertonic'
+          ? `Supertonic kurulu değil, ${voiceState.engine || 'hiçbir motor'} kullanılıyor (pip install supertonic)`
+          : voiceState.engine
+          ? `Aktif yerel motor: ${voiceState.engine}`
+          : 'Ajan mesajlarını yerel TTS (Piper / eSpeak) ile sırayla seslendirir';
+  }
+  const pill = $('voice-speaking');
+  const who = $('voice-who');
+  if (pill && who) {
+    const active = !!voiceState.speaking;
+    pill.hidden = !active;
+    if (active) {
+      const n = Number(voiceState.queue ?? voiceState.queued ?? 0);
+      const q = n > 0 ? ` (+${n})` : '';
+      who.textContent = `Konuşuyor: ${voiceState.speaking}${q}`;
+    }
+  }
+  renderVoiceStage();
+  markVoicePlaying();
+}
+
+// ---- Agent voices: pick each app's voice, pitch and speed; every change plays a sample ----
+
+let voiceOpts = null; // { engine, stVoices, piperVoices, profiles: { client: { st, piper, pitch, speed, custom } } }
+const ST_LABEL = (v) => `${v[0] === 'F' ? 'Kadın' : 'Erkek'} ${v.slice(1)} (${v})`;
+
+function voiceClients() {
+  const seen = new Map(); // client -> [names]
+  for (const a of roomState.agents || []) {
+    if (!a.client) continue;
+    if (!seen.has(a.client)) seen.set(a.client, []);
+    seen.get(a.client).push(a.name);
+  }
+  return seen;
+}
+
+async function loadVoiceOptions() {
+  if (!api.voice?.options) return;
+  try {
+    voiceOpts = await api.voice.options([...voiceClients().keys()]);
+  } catch {
+    voiceOpts = null;
+  }
+  renderVoiceAgents(true);
+}
+
+function markVoicePlaying() {
+  document.querySelectorAll('.voice-agent').forEach((r) => {
+    r.classList.toggle('playing', !!voiceState.speakingClient && r.dataset.client === voiceState.speakingClient);
+  });
+}
+
+function previewVoice(client, name) {
+  api.voice?.preview?.(client, name).catch(() => {});
+}
+
+async function saveVoice(client, name, patch) {
+  if (!api.voice?.setVoice) return;
+  try {
+    const res = await api.voice.setVoice(client, patch);
+    if (res?.profiles) voiceOpts = { ...voiceOpts, ...res, profiles: { ...(voiceOpts?.profiles || {}), ...res.profiles } };
+  } catch {}
+  renderVoiceAgents(true);
+  previewVoice(client, name);
+}
+
+function voiceRow(client, names) {
+  const info = KNOWN[client] || {};
+  const name = names[0] || info.name || client;
+  const p = voiceOpts?.profiles?.[client] || { pitch: 1, speed: 1 };
+  const engine = voiceOpts?.engine;
+  const row = el('div', 'voice-agent');
+  row.dataset.client = client;
+
+  const head = el('div', 'voice-agent-head');
+  const nm = el('div', 'name');
+  nm.append(el('b', null, info.name || client), el('small', 'muted', names.length > 1 ? names.join(', ') : names[0] !== info.name ? names[0] || '' : ''));
+  const play = el('button', 'voice-play');
+  play.type = 'button';
+  play.title = 'Örnek cümleyi bu sesle çal';
+  play.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>';
+  play.append(document.createTextNode('Dinle'));
+  play.addEventListener('click', () => previewVoice(client, name));
+  head.append(logo(client, { name }), nm, play);
+  if (p.custom) head.append(button('Sıfırla', () => saveVoice(client, name, null), 'link-btn'));
+
+  const ctl = el('div', 'voice-controls');
+  if (engine === 'supertonic' || engine === 'piper') {
+    const sel = el('select');
+    const list = engine === 'supertonic' ? voiceOpts.stVoices : voiceOpts.piperVoices;
+    const cur = engine === 'supertonic' ? p.st : p.piper;
+    const values = list.includes(cur) || !cur ? list : [cur, ...list];
+    for (const v of values) {
+      const o = el('option', null, engine === 'supertonic' ? ST_LABEL(v) : list.includes(v) ? v : `${v} (indirilmemiş)`);
+      o.value = v;
+      sel.append(o);
+    }
+    sel.value = cur;
+    sel.addEventListener('change', () => saveVoice(client, name, engine === 'supertonic' ? { st: sel.value } : { piper: sel.value }));
+    ctl.append(el('span', null, 'Ses'), sel);
+  } else {
+    ctl.append(el('span', null, 'Ses'), el('small', 'muted', engine === 'espeak' ? 'eSpeak: yalnız perde değişir' : 'TTS motoru yok'));
+  }
+  for (const [key, label] of [['pitch', 'Perde'], ['speed', 'Hız']]) {
+    const r = el('input');
+    r.type = 'range';
+    r.min = '0.6';
+    r.max = '1.6';
+    r.step = '0.02';
+    r.value = String(p[key] ?? 1);
+    const out = el('output', null, `${Number(r.value).toFixed(2)}×`);
+    r.addEventListener('input', () => (out.textContent = `${Number(r.value).toFixed(2)}×`));
+    r.addEventListener('change', () => saveVoice(client, name, { [key]: Number(r.value) }));
+    ctl.append(el('span', null, label), r, out);
+  }
+  row.append(head, ctl);
+  return row;
+}
+
+// force: rebuild even while a control has focus (after the user's own change).
+function renderVoiceAgents(force = false) {
+  const list = $('voice-agents');
+  if (!list || cover !== 'settings') return;
+  if (!force && list.contains(document.activeElement)) return; // not while a slider is being dragged
+  const clients = voiceClients();
+  if (!clients.size) {
+    list.replaceChildren(el('div', 'usage-empty muted', 'Odada ajan yok. Bir ajan bağlanınca sesi burada değiştirilebilir.'));
+    return;
+  }
+  if (!voiceOpts || [...clients.keys()].some((c) => !voiceOpts.profiles?.[c])) {
+    if (!voiceOpts) list.replaceChildren(el('div', 'usage-empty muted', 'Sesler yükleniyor…'));
+    loadVoiceOptions();
+    if (!voiceOpts) return;
+  }
+  const focused = document.activeElement?.closest?.('.voice-agent')?.dataset.client;
+  list.replaceChildren(...[...clients].map(([c, names]) => voiceRow(c, names)));
+  if (focused) list.querySelector(`.voice-agent[data-client="${CSS.escape(focused)}"] select`)?.focus();
+  markVoicePlaying();
+}
+
+// From the main window: opens (or raises) the settings window at that app's voice.
+function openVoiceEditor(client) {
+  if (!SETTINGS_WINDOW) return api.openSettingsWindow(client);
+  focusVoiceRow(client);
+}
+
+async function focusVoiceRow(client) {
+  if (!client) return;
+  await loadVoiceOptions();
+  const row = document.querySelector(`.voice-agent[data-client="${CSS.escape(client)}"]`);
+  if (!row) return;
+  row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  row.classList.add('flash');
+  setTimeout(() => row.classList.remove('flash'), 1300);
+}
+
+async function setVoiceEnabled(next) {
+  const target = !!next;
+  if (target && stagePref === false) stagePref = null;
+  renderVoice({ enabled: target, error: null });
+  if (!api.voice?.setEnabled) return;
+  try {
+    const res = await api.voice.setEnabled(target);
+    if (res && typeof res === 'object') renderVoice(res);
+  } catch (err) {
+    renderVoice({ enabled: !target, error: err?.message || String(err) });
+  }
+}
+
+$('toggle-stage')?.addEventListener('click', () => {
+  stagePref = !stageActive();
+  renderVoiceStage();
+});
+$('toggle-voice')?.addEventListener('click', () => setVoiceEnabled(!voiceState.enabled));
+$('set-voice-enabled')?.addEventListener('change', (e) => setVoiceEnabled(e.target.checked));
+$('voice-stop')?.addEventListener('click', () => {
+  if (api.voice?.stop) api.voice.stop().catch(() => {});
+});
+api.onVoice?.((st) => renderVoice(st));
+
 // ---- Start ----
 
 (async () => {
   for (const f of await api.listLogos()) logoFiles.set(f.replace(/\.[^.]+$/, ''), f);
+  if (SETTINGS_WINDOW) {
+    if (api.voice?.getState) api.voice.getState().then((st) => st && renderVoice(st)).catch(() => {});
+    roomState = await api.getRoom();
+    await openSettings();
+    renderRoom(roomState);
+    focusVoiceRow(PAGE.get('focus'));
+    return;
+  }
   showSettings(await api.getSettings());
+  if (api.voice?.getState) {
+    api.voice.getState().then((st) => st && renderVoice(st)).catch(() => {});
+  }
   renderSetup();
   renderRoom(await api.getRoom());
   if (api.wsState) handleWsState(await api.wsState());

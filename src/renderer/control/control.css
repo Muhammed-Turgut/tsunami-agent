@@ -467,3 +467,274 @@ body.mcp .att-web-warn { display: none; }
 .msg-att-img.expanded { max-width: 100%; }
 .msg-att-img.expanded img { max-width: 100%; max-height: 460px; }
 .msg-att-img .acapt { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- Voice (TTS) ---- */
+#toggle-voice .v-on { display: none; }
+#toggle-voice .v-off { display: block; }
+#toggle-voice.on { color: #3ecf6e; }
+#toggle-voice.on .v-on { display: block; }
+#toggle-voice.on .v-off { display: none; }
+
+.voice-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 10px;
+  margin-right: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text);
+  max-width: 240px;
+  -webkit-app-region: no-drag;
+}
+.voice-pill[hidden] { display: none; }
+.voice-pill #voice-who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.voice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3ecf6e;
+  flex: none;
+  animation: voice-pulse 1.2s ease-in-out infinite;
+}
+@keyframes voice-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+.voice-stop {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(239, 107, 107, 0.14);
+  color: #ef6b6b;
+  flex: none;
+}
+.voice-stop svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
+.voice-stop:hover { background: #ef6b6b; color: #111214; }
+
+/* ---- Discord-style Voice Stage (Left: agent gradient cards, Right: live chat feed) ---- */
+body:not(.mcp) #toggle-stage { display: none; }
+.mcp-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mcp-body.stage-on { flex-direction: row; }
+
+.voice-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1.15;
+  min-width: 260px;
+  min-height: 0;
+  padding: 14px 16px 16px;
+  border-right: 1px solid var(--line);
+  background: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.03), transparent 70%);
+  overflow-y: auto;
+}
+.voice-stage[hidden] { display: none; }
+.chat-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.mcp-body.stage-on .chat-col { min-width: 280px; }
+.mcp-body.stage-on .feed { padding: 14px 16px 20px; }
+
+.stage-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.stage-title {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.stage-sub { font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.stage-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-auto-rows: minmax(170px, 1fr);
+  gap: 12px;
+  align-content: stretch;
+}
+
+.stage-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 12px;
+  border-radius: 16px;
+  border: 2px solid color-mix(in srgb, var(--c) 32%, var(--line));
+  background:
+    radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--c) 38%, transparent) 0%, transparent 72%),
+    linear-gradient(155deg, color-mix(in srgb, var(--c) 22%, #17191d) 0%, #121317 100%);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+  overflow: hidden;
+}
+
+.stage-card.waiting {
+  border-color: color-mix(in srgb, var(--c) 65%, #e2b93b);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent), 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.stage-card.speaking {
+  border-color: #3ecf6e;
+  box-shadow:
+    0 0 0 2px rgba(62, 207, 110, 0.35),
+    0 0 28px color-mix(in srgb, var(--c) 45%, rgba(62, 207, 110, 0.25));
+  transform: translateY(-1px);
+}
+
+.stage-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 22px;
+}
+
+.stage-rank {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text);
+}
+
+.stage-wait {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(226, 185, 59, 0.18);
+  color: #f1d57a;
+}
+
+.stage-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2.5px;
+  height: 14px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(62, 207, 110, 0.18);
+}
+.stage-eq i {
+  display: block;
+  width: 2.5px;
+  height: 6px;
+  border-radius: 2px;
+  background: #3ecf6e;
+  animation: eq-bounce 0.7s ease-in-out infinite alternate;
+}
+.stage-eq i:nth-child(2) { animation-delay: 0.18s; }
+.stage-eq i:nth-child(3) { animation-delay: 0.34s; }
+@keyframes eq-bounce {
+  from { height: 3px; }
+  to { height: 11px; }
+}
+
+.stage-card-center {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 10px 0;
+}
+
+.logo.xl {
+  width: 68px;
+  height: 68px;
+  font-size: 26px;
+  background: rgba(17, 18, 20, 0.72);
+  border: 2px solid color-mix(in srgb, var(--c) 55%, rgba(255, 255, 255, 0.18));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+.logo.xl .dot { width: 14px; height: 14px; right: 1px; bottom: 1px; box-shadow: 0 0 0 3px #141518; }
+.stage-card.speaking .logo.xl {
+  border-color: #3ecf6e;
+  box-shadow: 0 0 0 5px rgba(62, 207, 110, 0.22), 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.stage-card-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(4px);
+}
+.stage-card-foot b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stage-st {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.stage-card.speaking .stage-st { color: #3ecf6e; font-weight: 600; }
+
+/* ---- Agent voice editor (settings) ---- */
+.voice-agents-head { border-bottom: none !important; padding-bottom: 2px !important; }
+.voice-agent { padding: 10px 0; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.voice-agent.flash { animation: voice-flash 1.2s ease-out; }
+@keyframes voice-flash { from { background: var(--hover); } to { background: transparent; } }
+.voice-agent-head { display: flex; align-items: center; gap: 10px; }
+.voice-agent-head .name { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.voice-agent-head .name small:empty { display: none; }
+.voice-agent.playing .voice-play { color: var(--text); border-color: var(--line-2); background: var(--hover); }
+.voice-play { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; }
+.voice-play svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
+.voice-controls { margin-left: 32px; display: grid; grid-template-columns: auto 1fr auto; gap: 6px 10px; align-items: center; font-size: 12.5px; color: var(--muted); }
+.settings-card .voice-controls input[type='range'] { width: 100%; }
+.settings-card .voice-controls output { width: 46px; }
+.voice-controls select { grid-column: 2 / 4; }
+.stage-voice-btn { margin-left: auto; border: none; background: none; padding: 2px; color: var(--faint); cursor: pointer; line-height: 0; }
+.stage-voice-btn:hover { color: var(--text); }
+.stage-voice-btn svg { width: 15px; height: 15px; }
+
+/* ---- Resizable panels: drag the inner edge; double-click resets ---- */
+.resizer { position: absolute; top: 0; bottom: 0; width: 6px; z-index: 5; cursor: col-resize; touch-action: none; }
+.resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background 0.15s; }
+.resizer:hover::after, .resizer.drag::after { background: var(--line-2); }
+#left .resizer { right: 0; }
+#right .resizer { left: 0; }
+.resizer.split { position: relative; flex: none; margin: 0 -3px; display: none; }
+.mcp-body.stage-on .resizer.split { display: block; }
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
+.mcp-body.stage-on .voice-stage.fixed { flex: none; }
+
+/* ---- Settings window: the same page, showing only the settings ---- */
+#settings-btn.on { color: var(--text); border-color: var(--line-2); }
+body.settings-window { background: var(--bg); }
+body.settings-window #left, body.settings-window #right, body.settings-window #bottom,
+body.settings-window #settings-btn, body.settings-window #frame, body.settings-window #content > .view:not(#settings-panel) { display: none !important; }
+body.settings-window #content { top: var(--top) !important; left: 0 !important; right: 0 !important; bottom: 0 !important; }
+body.settings-window #settings-panel { display: flex; }
+
+/* ---- Composer inside the room chat (MCP mode): it sits at the bottom of the chat column ---- */
+body.composer-in-chat #content { bottom: 0; }
+.chat-col > #bottom { position: relative; left: auto; right: auto; bottom: auto; flex: none; width: 100%; padding: 3px 12px 6px; background: var(--bg); border-top: 1px solid var(--line); }
+/* Its top bar keeps the brand and the window buttons only. */
+body.settings-window #top .modeswitch, body.settings-window #usage-total,
+body.settings-window .top-right > :not(.winctl), body.settings-window #settings-close { display: none !important; }
+body.settings-window #top { grid-template-columns: 1fr auto; }
+body.settings-window .brand img { display: none; }
+body.settings-window .settings-card > .view-head { display: none; }

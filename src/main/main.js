@@ -13,6 +13,7 @@ const setup = require('./setup');
 const { Usage } = require('./usage');
 const { Workspace } = require('./workspace');
 const { Attachments } = require('./attachments');
+const { Voice } = require('./voice');
 
 // GNOME on Wayland restricts always-on-top and click-through windows, so run through XWayland.
 app.commandLine.appendSwitch('ozone-platform', 'x11');
@@ -26,6 +27,7 @@ const DEMO = process.argv.includes('--demo');
 const NO_OVERLAY = process.argv.includes('--no-overlay');
 
 let control = null;
+let settingsWin = null; // the settings window (same page as control, ?window=settings)
 let web = null;
 let mode = 'web';
 let webTargets = [];
@@ -36,6 +38,7 @@ let settings = null; // same
 let usage = null; // same
 let attachments = null; // same
 const workspace = new Workspace(); // files the human shares with the agents
+const voice = new Voice(); // reads agent messages aloud (off until the user turns it on)
 let centerCovered = false;
 const PORT = Number(process.env.AGENT_ROOM_PORT) || DEFAULT_PORT;
 let mcpUrl = null;
@@ -59,10 +62,14 @@ function applySettings(patch = {}) {
   web.setOpacity(s.opacity);
   web.setFrame(s.frameWidth);
   memory.enabled = s.history;
+  voice.setOverrides(s.voices);
+  if (s.voiceEngine !== voice.engine) voice.setEngine(s.voiceEngine); // before enabling, so the right worker starts
+  if (s.voiceEnabled !== voice.enabled) voice.setEnabled(s.voiceEnabled);
   if (control && !control.isDestroyed()) {
     control.webContents.send('settings:changed', s);
     control.webContents.send('opacity:changed', s.opacity);
   }
+  toSettingsWin('settings:changed', s);
   pushFrame();
   return s;
 }
@@ -133,7 +140,9 @@ function pushRoom() {
   if (pushTimer) return;
   pushTimer = setTimeout(() => {
     pushTimer = null;
-    if (control && !control.isDestroyed()) control.webContents.send('room:update', roomView());
+    const view = roomView();
+    if (control && !control.isDestroyed()) control.webContents.send('room:update', view);
+    toSettingsWin('room:update', view);
     updateActive();
   }, 100);
 }
@@ -176,6 +185,44 @@ function guardBounds(win) {
   }
 }
 
+function toSettingsWin(channel, ...args) {
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send(channel, ...args);
+}
+
+// Only the main window may move the site views; the settings window runs the same page.
+const fromControl = (e) => !!control && !control.isDestroyed() && e.sender === control.webContents;
+
+// Settings live in their own window, so the main window stays usable beside it.
+// focus: an agent app whose voice row is scrolled to.
+function openSettingsWindow(focus = '') {
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    if (settingsWin.isMinimized()) settingsWin.restore();
+    settingsWin.focus();
+    if (focus) settingsWin.webContents.send('settings:focus', focus);
+    return;
+  }
+  settingsWin = new BrowserWindow({
+    width: 720,
+    height: 860,
+    minWidth: 480,
+    minHeight: 420,
+    title: 'Quorum: Ayarlar',
+    frame: false, // same top bar and window buttons as the main window (control.css #top)
+    backgroundColor: '#111214',
+    webPreferences: { preload: path.join(__dirname, '../preload/control.js') },
+  });
+  settingsWin.removeMenu();
+  guardBounds(settingsWin);
+  const query = { window: 'settings' };
+  if (focus) query.focus = focus;
+  settingsWin.loadFile(path.join(__dirname, '../renderer/control/index.html'), { query });
+  settingsWin.on('closed', () => {
+    settingsWin = null;
+    if (control && !control.isDestroyed()) control.webContents.send('settings:window', false);
+  });
+  if (control && !control.isDestroyed()) control.webContents.send('settings:window', true);
+}
+
 function createControl() {
   const win = new BrowserWindow({
     width: 1400,
@@ -199,13 +246,15 @@ function registerIpc() {
   ipcMain.handle('sites:list', () =>
     Object.keys(SITES).map((id) => ({ id, name: state.AGENTS[id].name, color: state.AGENTS[id].colors[0] })),
   );
+  ipcMain.handle('settings:openWindow', (_e, focus) => openSettingsWindow(typeof focus === 'string' ? focus : ''));
   ipcMain.handle('mode:set', (_e, next) => {
+    if (!fromControl(_e)) return;
     mode = next === 'mcp' ? 'mcp' : 'web';
     refreshWebVisible();
     updateActive();
   });
-  ipcMain.handle('web:show', (_e, id) => web.show(id));
-  ipcMain.handle('web:reload', (_e, id) => web.reload(id));
+  ipcMain.handle('web:show', (e, id) => fromControl(e) && web.show(id));
+  ipcMain.handle('web:reload', (e, id) => fromControl(e) && web.reload(id));
   ipcMain.handle('web:send', async (_e, ids, text) => {
     const results = await web.send(ids, text);
     const sent = results.filter((r) => r.ok).map((r) => siteWho(r.id));
@@ -236,11 +285,12 @@ function registerIpc() {
   ipcMain.handle('settings:set', (_e, patch) => applySettings(patch));
   // History or settings covers the center: the site view (drawn above the page) must hide.
   ipcMain.handle('view:covered', (_e, covered) => {
+    if (!fromControl(_e)) return;
     centerCovered = !!covered;
     refreshWebVisible();
   });
   // Side panel widths in px, so the site view sits between them.
-  ipcMain.handle('layout:sides', (_e, left, right) => web.setSides(Number(left) || 0, Number(right) || 0));
+  ipcMain.handle('layout:sides', (e, left, right) => fromControl(e) && web.setSides(Number(left) || 0, Number(right) || 0));
   ipcMain.handle('logos:list', () => {
     try {
       return require('fs').readdirSync(path.join(__dirname, '../renderer/control/logos'));
@@ -250,6 +300,7 @@ function registerIpc() {
   });
   ipcMain.handle('settings:openFolder', () => shell.openPath(path.dirname(memory.file)));
   ipcMain.handle('targets:set', (_e, ids) => {
+    if (!fromControl(_e)) return;
     webTargets = ids;
     updateActive();
   });
@@ -333,6 +384,24 @@ function registerIpc() {
     const msg = room.post('user', `📎 Bağlam: önceki oturum (kullanıcı onayladı)\n\n${String(markdown)}`, { to: to && to.length ? to : null });
     return { id: msg.id, recipients: Object.keys(msg.deliveries).length };
   });
+  ipcMain.handle('voice:state', () => voice.state());
+  ipcMain.handle('voice:setEnabled', (_e, on) => {
+    applySettings({ voiceEnabled: !!on });
+    return voice.state();
+  });
+  ipcMain.handle('voice:stop', () => (voice.stop(), voice.state()));
+  ipcMain.handle('voice:skip', () => voice.skip());
+  ipcMain.handle('voice:options', (_e, clients) => voice.options(Array.isArray(clients) ? clients : []));
+  ipcMain.handle('voice:preview', (_e, client, name, extra) => voice.preview(String(client || ''), String(name || ''), extra && typeof extra === 'object' ? extra : null));
+  // patch: the fields to change for that app; null resets it to the built-in voice.
+  ipcMain.handle('voice:setVoice', (_e, client, patch) => {
+    if (typeof client !== 'string' || !client) return voice.options();
+    const voices = { ...(settings.get().voices || {}) };
+    if (patch === null) delete voices[client];
+    else voices[client] = { ...(voices[client] || {}), ...(patch && typeof patch === 'object' ? patch : {}) };
+    applySettings({ voices });
+    return voice.options([client]);
+  });
   ipcMain.handle('room:kick', (_e, agentId) => room.leave(agentId));
   ipcMain.handle('setup:invite', (_e, client) => {
     const text = setup.invite(client);
@@ -393,6 +462,11 @@ app.whenReady().then(() => {
   });
   setInterval(pushRoom, 10_000).unref(); // Claude Code transcripts grow without room events
   room.on('message', recordRoomMessage);
+  room.on('message', (msg, { recipients }) => voice.enqueue(msg, recipients));
+  voice.on('state', (st) => {
+    if (control && !control.isDestroyed()) control.webContents.send('voice:state', st);
+    toSettingsWin('voice:state', st);
+  });
   control = createControl();
   web = new WebMode(control);
   registerIpc();
@@ -429,6 +503,9 @@ app.whenReady().then(() => {
   }
 });
 
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  voice.dispose();
+});
 process.on('SIGINT', () => app.quit());
 process.on('SIGTERM', () => app.quit());

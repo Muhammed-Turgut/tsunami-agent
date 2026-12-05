@@ -11,8 +11,14 @@ const DEFAULTS = {
   history: true, // record messages into the graph memory
   leftPanel: true, // history panel open
   rightPanel: true, // agents panel open
+  leftWidth: 264, // px, history panel (dragged at its edge)
+  rightWidth: 280, // px, agents panel
+  stageWidth: 0, // px, voice stage beside the chat; 0: automatic
   screenshots: true, // agents may take a picture of the app window (room_screenshot)
   screenshotWeb: false, // ...and of the open web tab (it shows your own chats there)
+  voiceEnabled: false, // read agent messages aloud with local Piper TTS (voice.js)
+  voiceEngine: 'piper', // 'piper' | 'supertonic' (falls back to Piper while Supertonic is not installed)
+  voices: {}, // voice per agent app: { client: { st: 'M1'..'F5', piper: 'dfki', pitch, speed } }
   limits: {}, // token limit per agent app: { client: { plan, limit, window: '5h' | 'day' | 'week' | 'month' } }
 };
 
@@ -28,10 +34,34 @@ function clean(v) {
     history: v.history !== false,
     leftPanel: v.leftPanel !== false,
     rightPanel: v.rightPanel !== false,
+    leftWidth: Math.round(num(v.leftWidth, 180, 560, DEFAULTS.leftWidth)),
+    rightWidth: Math.round(num(v.rightWidth, 200, 600, DEFAULTS.rightWidth)),
+    stageWidth: Number(v.stageWidth) > 0 ? Math.round(num(v.stageWidth, 220, 1600, 0)) : 0,
     screenshots: v.screenshots !== false,
     screenshotWeb: v.screenshotWeb === true,
+    voiceEnabled: v.voiceEnabled === true,
+    voiceEngine: v.voiceEngine === 'supertonic' ? 'supertonic' : 'piper',
+    voices: cleanVoices(v.voices),
     limits: cleanLimits(v.limits),
   };
+}
+
+// Only the fields the user changed are kept; a missing field means the app's built-in voice.
+function cleanVoices(v) {
+  const out = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [client, o] of Object.entries(v).slice(0, 50)) {
+    if (!/^[a-z0-9_.-]{1,40}$/.test(client) || !o || typeof o !== 'object') continue;
+    const e = {};
+    if (/^[MF][1-5]$/.test(o.st)) e.st = o.st;
+    if (typeof o.piper === 'string' && /^[\w.-]{1,60}$/.test(o.piper)) e.piper = o.piper;
+    for (const k of ['pitch', 'speed']) {
+      const n = Number(o[k]);
+      if (o[k] != null && o[k] !== '' && Number.isFinite(n)) e[k] = Math.round(Math.min(1.6, Math.max(0.6, n)) * 100) / 100;
+    }
+    if (Object.keys(e).length) out[client] = e;
+  }
+  return out;
 }
 
 const WINDOWS = ['5h', 'day', 'week', 'month'];

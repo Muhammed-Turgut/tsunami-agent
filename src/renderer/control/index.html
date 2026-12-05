@@ -28,6 +28,20 @@
     </div>
 
     <div class="top-right">
+      <div id="voice-speaking" class="voice-pill" hidden>
+        <i class="voice-dot" aria-hidden="true"></i>
+        <span id="voice-who"></span>
+        <button id="voice-stop" class="voice-stop" type="button" title="Konuşmayı durdur (Esc)" aria-label="Konuşmayı durdur">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        </button>
+      </div>
+      <button id="toggle-stage" class="icon" type="button" title="Discord sahne görünümünü aç/kapa" aria-label="Sahne görünümü" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="16" rx="1.5"/></svg>
+      </button>
+      <button id="toggle-voice" class="icon" type="button" title="Sesli okumayı aç/kapa" aria-label="Sesli okuma" aria-pressed="false">
+        <svg class="v-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9.5 9.5 0 0 1 0 14"/></svg>
+        <svg class="v-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>
+      </button>
       <button id="reload" class="icon" title="Açık sekmeyi yenile" aria-label="Yenile">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
       </button>
@@ -48,6 +62,7 @@
 
   <!-- Left panel: shared files + history -->
   <aside id="left" class="panel">
+    <div class="resizer" data-side="left" title="Genişliği ayarla (çift tık: varsayılan)"></div>
     <div class="panel-head ws-head">
       <h3>Dosyalar <span id="ws-badge" class="ws-badge" hidden></span></h3>
       <button id="ws-open" class="ws-add" title="Ajanların okuyup düzenleme önerebilmesi için dosya seç">+ Dosya aç</button>
@@ -67,6 +82,7 @@
 
   <!-- Right panel: sites (web) or agents (MCP) -->
   <aside id="right" class="panel">
+    <div class="resizer" data-side="right" title="Genişliği ayarla (çift tık: varsayılan)"></div>
     <div id="right-web">
       <div class="panel-head"><h3>Siteler</h3><span class="hint">gönderime dahil</span></div>
       <ul id="sites" class="list"></ul>
@@ -89,7 +105,19 @@
 
     <section id="mcp-view" class="view" hidden>
       <div id="ws-banner" class="ws-banner" hidden></div>
-      <div id="feed" class="feed"></div>
+      <div id="mcp-body" class="mcp-body">
+        <div id="voice-stage" class="voice-stage" hidden>
+          <div class="stage-head">
+            <span class="stage-title">Konuşma Odası</span>
+            <span id="stage-sub" class="stage-sub"></span>
+          </div>
+          <div id="stage-grid" class="stage-grid"></div>
+        </div>
+        <div class="resizer split" data-side="stage" title="Sahne / sohbet oranını ayarla (çift tık: otomatik)"></div>
+        <div id="chat-col" class="chat-col">
+          <div id="feed" class="feed"></div>
+        </div>
+      </div>
     </section>
 
     <section id="file-view" class="view" hidden>
@@ -139,7 +167,7 @@
     <section id="settings-panel" class="view" hidden>
       <div class="settings-card">
         <div class="view-head">
-          <button id="settings-close" class="icon round" title="Geri dön (Esc)" aria-label="Geri dön">
+          <button id="settings-close" class="icon round" title="Kapat (Esc)" aria-label="Kapat">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
           </button>
           <h2>Ayarlar</h2>
@@ -184,6 +212,23 @@
             <option value="enter">Enter (Shift+Enter: yeni satır)</option>
           </select>
         </label>
+
+        <h3>Ses</h3>
+        <label class="row">
+          <span>Sesli okuma (TTS)<small id="set-voice-status">Ajan mesajlarını yerel TTS (Piper / eSpeak) ile sırayla seslendirir</small></span>
+          <input id="set-voice-enabled" type="checkbox">
+        </label>
+        <label class="row">
+          <span>Ses motoru<small>Supertonic: daha doğal, ajan başına farklı ses. Kurulum: <code>pip install supertonic</code> (ilk açılışta ~400 MB model iner)</small></span>
+          <select id="set-voice-engine">
+            <option value="piper">Piper</option>
+            <option value="supertonic">Supertonic</option>
+          </select>
+        </label>
+        <div class="row voice-agents-head">
+          <span>Ajan sesleri<small>Odadaki her ajanın sesi. Değiştirince örnek cümle çalar; aynı uygulamadaki ajanlar aynı sesi paylaşır.</small></span>
+        </div>
+        <div id="voice-agents"></div>
 
         <h3>Geçmiş</h3>
         <label class="row">
