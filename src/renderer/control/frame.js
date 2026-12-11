@@ -63,7 +63,22 @@
     ctx.stroke();
   }
 
+  // The fade behind the in-chat composer turns with the frame, in the same colors (see control.css #bottom::before).
+  const root = document.documentElement.style;
+  function syncGlow() {
+    const list = stops.length ? stops : prevStops;
+    const alpha = stops.length ? mix : 1 - mix;
+    if (!list.length || alpha <= 0) {
+      root.setProperty('--frame-glow-alpha', '0');
+      return;
+    }
+    const all = [...list, list[0]].join(', ');
+    root.setProperty('--frame-glow', `conic-gradient(from ${angle}rad at 50% 100%, ${all})`);
+    root.setProperty('--frame-glow-alpha', alpha.toFixed(3));
+  }
+
   function draw() {
+    syncGlow();
     ctx.clearRect(0, 0, w, h);
     ctx.lineWidth = Math.max(2, gap() - 2);
     ctx.shadowBlur = GLOW;
@@ -74,6 +89,7 @@
   function frame(t) {
     if (!stops.length && mix >= 1) {
       ctx.clearRect(0, 0, w, h);
+      syncGlow();
       running = false;
       return;
     }

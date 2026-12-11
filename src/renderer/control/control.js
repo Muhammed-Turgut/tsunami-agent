@@ -76,24 +76,35 @@ const SIZE = {
   right: { def: 280, min: 200, max: 600 },
 };
 const MIN_CENTER = 360; // the chat / site view never gets narrower than this
-let panels = { left: true, right: true };
+const ACT_W = 48; // activity bar at the far left (VS Code style)
+const LEFT_VIEWS = ['files', 'activity', 'history'];
+let panels = { left: true, right: true, view: 'files' }; // left: bar + side panel shown at all; view: '' = side panel closed
+let lastView = 'files'; // reopened by Ctrl+B
+// Width the whole left side takes: the bar, plus the side panel when a view is open.
+const leftTotal = () => (panels.left ? ACT_W + (panels.view ? widths.left : 0) : 0);
 let widths = { left: SIZE.left.def, right: SIZE.right.def, stage: 0 }; // stage 0: automatic
 
 // Keeps a side panel in range and leaves room for the center.
 function clampSide(side, w) {
-  const other = side === 'left' ? (panels.right ? widths.right : 0) : panels.left ? widths.left : 0;
+  const other = side === 'left' ? ACT_W + (panels.right ? widths.right : 0) : leftTotal();
   const max = Math.min(SIZE[side].max, window.innerWidth - other - MIN_CENTER);
   return Math.round(Math.max(SIZE[side].min, Math.min(max, w)));
 }
 
 function applyPanels() {
   document.body.classList.toggle('no-left', !panels.left);
+  document.body.classList.toggle('no-side', !panels.view);
   document.body.classList.toggle('no-right', !panels.right);
   $('toggle-left').classList.toggle('on', panels.left);
   $('toggle-right').classList.toggle('on', panels.right);
-  document.documentElement.style.setProperty('--left', `${widths.left}px`);
+  for (const b of document.querySelectorAll('#actbar .act-btn')) b.classList.toggle('on', b.dataset.view === panels.view);
+  for (const v of document.querySelectorAll('#left .side-view')) v.hidden = v.dataset.view !== panels.view;
+  // --left: everything left of the center (bar + side panel); --side-w: the side panel alone.
+  document.documentElement.style.setProperty('--actbar', `${ACT_W}px`);
+  document.documentElement.style.setProperty('--side-w', `${widths.left}px`);
+  document.documentElement.style.setProperty('--left', `${leftTotal()}px`);
   document.documentElement.style.setProperty('--right', `${widths.right}px`);
-  api.setSides(panels.left ? widths.left : 0, panels.right ? widths.right : 0);
+  api.setSides(leftTotal(), panels.right ? widths.right : 0);
   applyStageWidth();
 }
 
@@ -162,6 +173,22 @@ window.addEventListener('resize', () => {
   applyPanels();
 });
 $('toggle-left').addEventListener('click', () => api.setSettings({ leftPanel: !panels.left }));
+// Activity bar: an icon opens its view; the open one closes the side panel (the bar stays).
+function showLeftView(view) {
+  if (view) lastView = view;
+  const patch = { leftView: view };
+  if (!panels.left) patch.leftPanel = true;
+  api.setSettings(patch);
+}
+for (const b of document.querySelectorAll('#actbar .act-btn')) {
+  b.addEventListener('click', () => showLeftView(panels.left && panels.view === b.dataset.view ? '' : b.dataset.view));
+}
+// Ctrl+B: open / close the side panel, like VS Code.
+window.addEventListener('keydown', (e) => {
+  if (!e.ctrlKey || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'b') return;
+  e.preventDefault();
+  showLeftView(panels.left && panels.view ? '' : lastView);
+});
 $('toggle-right').addEventListener('click', () => api.setSettings({ rightPanel: !panels.right }));
 
 // ---- Center views: the mode's own view, or history / settings covering it ----
@@ -574,16 +601,45 @@ function renderSetup() {
   );
 }
 
+// Copy icon in the bubble's top right corner; shows a check for a moment after copying.
+const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>';
+const CHECK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+function copyButton(text) {
+  const btn = el('button', 'copy');
+  btn.type = 'button';
+  btn.title = 'Kopyala';
+  btn.setAttribute('aria-label', 'Mesajı kopyala');
+  btn.innerHTML = COPY_ICON;
+  btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(text || '');
+      btn.innerHTML = CHECK_ICON;
+      btn.classList.add('done');
+      setTimeout(() => {
+        btn.innerHTML = COPY_ICON;
+        btn.classList.remove('done');
+      }, 1200);
+    } catch {
+      btn.title = 'Kopyalanamadı';
+    }
+  });
+  return btn;
+}
+
 // One chat message: logo beside the bubble (agents on the left, you on the right without a logo).
-function messageRow({ user, client, name, time, text, extra = [], tag = null }) {
+// Footer: who has read it on the bottom left, the time on the bottom right.
+function messageRow({ user, client, name, time, text, extra = [], tag = null, readers = null }) {
   const row = el('div', `row-msg ${user ? 'user' : 'agent'}`);
   const box = el('div', 'msg');
   const head = el('div', 'head');
-  head.append(el('b', null, name), el('span', 'time', time));
+  head.append(el('b', null, name));
   if (tag) head.append(el('span', 'tag', tag));
   const body = el('div', 'body');
   body.append(...mentionNodes(text));
-  box.append(head, body, ...extra);
+  const foot = el('div', 'foot');
+  foot.append(readers || el('span'), el('span', 'time', time));
+  box.append(copyButton(text), head, body, ...extra, foot);
   if (!user) row.append(logo(client, { name }));
   row.append(box);
   return row;
@@ -602,13 +658,22 @@ function renderFeed() {
           if (m.attachments?.length && typeof renderMessageAttachments === 'function') {
             extra.push(renderMessageAttachments(m.attachments));
           }
+          // Readers: logos of agents that read the message overlap; the rest sit beside them in gray.
+          let readers = null;
           if (m.deliveries.length) {
-            const chips = el('div', 'deliveries');
+            readers = el('div', 'readers');
+            const seen = el('div', 'stack');
+            const unseen = el('div', 'stack');
             for (const d of m.deliveries) {
+              const read = d.status === 'read' || d.status === 'replied';
               const late = d.status === 'queued' && now - m.ts > LATE_MS;
-              chips.append(el('span', `chip ${late ? 'late' : d.status}`, `${d.name}: ${late ? 'dinlemiyor' : DELIVERY_LABEL[d.status]}`));
+              const badge = logo(d.client, { name: d.name, size: 'xs' });
+              badge.title = `${d.name}: ${late ? 'dinlemiyor' : DELIVERY_LABEL[d.status]}`;
+              if (!read) badge.classList.add('unread');
+              (read ? seen : unseen).append(badge);
             }
-            extra.push(chips);
+            if (seen.childElementCount) readers.append(seen);
+            if (unseen.childElementCount) readers.append(unseen);
           }
           return messageRow({
             user: m.from === 'user',
@@ -617,6 +682,7 @@ function renderFeed() {
             time: new Date(m.ts).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
             text: m.text,
             extra,
+            readers,
           });
         })
       : [el('div', 'empty-state', 'Oda boş. Sağ panelden bir ajanı bağla.')]),
@@ -632,6 +698,7 @@ function renderRoom(view) {
   renderFeed();
   if (typeof renderVoiceStage === 'function') renderVoiceStage();
   if (typeof renderVoiceAgents === 'function') renderVoiceAgents();
+  if (typeof renderActivity === 'function') renderActivity();
 }
 
 api.onRoom(renderRoom);
@@ -912,6 +979,10 @@ $('resume-send').addEventListener('click', async () => {
 
 function showSettings(s) {
   settingsNow = s;
+  if (Array.isArray(s.recentFiles)) {
+    recentFiles = s.recentFiles;
+    renderRecent();
+  }
   renderUsage();
   sendKey = s.sendKey;
   promptEl.placeholder = s.sendKey === 'enter' ? 'Mesaj yaz… (Enter: gönder)' : 'Mesaj yaz… (Ctrl+Enter: gönder)';
@@ -919,8 +990,9 @@ function showSettings(s) {
   document.documentElement.style.setProperty('--frame', `${s.frameWidth}px`);
   window.frameSettings?.({ speed: s.frameSpeed });
   const sized = s.leftWidth !== widths.left || s.rightWidth !== widths.right || s.stageWidth !== widths.stage;
-  if (s.leftPanel !== panels.left || s.rightPanel !== panels.right || sized || !applyPanels.done) {
-    panels = { left: s.leftPanel, right: s.rightPanel };
+  if (s.leftPanel !== panels.left || s.rightPanel !== panels.right || s.leftView !== panels.view || sized || !applyPanels.done) {
+    panels = { left: s.leftPanel, right: s.rightPanel, view: s.leftView ?? 'files' };
+    if (panels.view) lastView = panels.view;
     if (!document.body.classList.contains('resizing')) widths = { left: s.leftWidth, right: s.rightWidth, stage: s.stageWidth };
     applyPanels();
     applyPanels.done = true;
@@ -1207,6 +1279,8 @@ function renderWsFiles() {
   if (!listEl || !badgeEl) return;
 
   const allPending = pendingProposals();
+  const dot = $('ws-dot');
+  if (dot) dot.hidden = !allPending.length;
   if (allPending.length) {
     badgeEl.hidden = false;
     badgeEl.textContent = `${allPending.length} öneri`;
@@ -1250,6 +1324,45 @@ function renderWsFiles() {
 
       li.append(icon, nameWrap, closeBtn);
       li.addEventListener('click', () => openWsFile(f.path));
+      return li;
+    }),
+  );
+}
+
+// "Son açılanlar": files opened before (kept across restarts). A click shares the file again and shows it.
+let recentFiles = [];
+function renderRecent() {
+  const listEl = $('ws-recent');
+  if (!listEl) return;
+  const open = new Set((wsState.files || []).map((f) => f.path));
+  if (!recentFiles.length) {
+    listEl.replaceChildren(el('li', 'empty', 'Henüz dosya açılmadı.'));
+    return;
+  }
+  listEl.replaceChildren(
+    ...recentFiles.map((p) => {
+      const name = baseName(p);
+      const dir = p.slice(0, p.length - name.length - 1).replace(/^\/home\/[^/]+/, '~');
+      const li = el('li', `click ${open.has(p) ? 'open' : ''}`);
+      li.title = open.has(p) ? `${p}\nAçık` : p;
+      const nameWrap = el('span', 'name');
+      nameWrap.append(el('b', null, name), el('span', 'sub', dir));
+      const forget = el('button', 'ws-close', '✕');
+      forget.type = 'button';
+      forget.title = 'Listeden çıkar';
+      forget.addEventListener('click', (e) => {
+        e.stopPropagation();
+        api.wsForgetRecent?.(p);
+      });
+      li.append(el('span', 'ws-file-icon', fileExtTag(name)), nameWrap, forget);
+      li.addEventListener('click', async () => {
+        try {
+          const real = open.has(p) ? p : await api.wsOpenPath(p);
+          openWsFile(real || p);
+        } catch (err) {
+          statusEl.textContent = `Açılamadı: ${String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`;
+        }
+      });
       return li;
     }),
   );
@@ -1349,11 +1462,76 @@ function renderWsProposals() {
   wrap.replaceChildren(...nodes);
 }
 
+// ---- File tabs: every opened file stays as a tab until its × is clicked (or it is unshared) ----
+let fileTabs = []; // paths, in tab order
+
+function renderFileTabs() {
+  const bar = $('file-tabs');
+  if (!bar) return;
+  bar.replaceChildren(
+    ...fileTabs.map((p) => {
+      const info = (wsState.files || []).find((f) => f.path === p);
+      const name = info?.name || baseName(p);
+      const tab = el('div', `file-tab${p === wsActivePath ? ' on' : ''}`);
+      tab.setAttribute('role', 'tab');
+      tab.title = p;
+      tab.append(el('span', 'ws-file-icon', fileExtTag(name)), el('span', 'tname', name));
+      if (pendingProposals(p).length) {
+        const dot = el('i', 'tdot');
+        dot.title = 'Bekleyen öneri var';
+        tab.append(dot);
+      }
+      const x = el('button', 'tclose', '✕');
+      x.type = 'button';
+      x.title = 'Sekmeyi kapat (Ctrl+W)';
+      x.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeFileTab(p);
+      });
+      tab.append(x);
+      tab.addEventListener('click', () => p !== wsActivePath && openWsFile(p));
+      tab.addEventListener('auxclick', (e) => e.button === 1 && closeFileTab(p)); // middle click
+      return tab;
+    }),
+  );
+  bar.querySelector('.file-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+// Closes a tab only; the file stays shared. The neighbor tab opens, or the file view closes.
+function closeFileTab(p) {
+  const i = fileTabs.indexOf(p);
+  if (i < 0) return;
+  fileTabs.splice(i, 1);
+  if (p === wsActivePath) {
+    const next = fileTabs[i] || fileTabs[i - 1];
+    wsLoadedPath = null;
+    wsLoadedHash = null;
+    if (next) return openWsFile(next);
+    wsActivePath = null;
+    if (cover === 'file') setCover(null);
+  }
+  renderFileTabs();
+}
+
+document.addEventListener('keydown', (e) => {
+  if (cover !== 'file' || !e.ctrlKey || e.altKey) return;
+  if (e.key.toLowerCase() === 'w' && wsActivePath) {
+    e.preventDefault();
+    closeFileTab(wsActivePath);
+  } else if (e.key === 'Tab' && fileTabs.length > 1) {
+    e.preventDefault();
+    const i = fileTabs.indexOf(wsActivePath);
+    openWsFile(fileTabs[(i + (e.shiftKey ? -1 : 1) + fileTabs.length) % fileTabs.length]);
+  }
+});
+
 async function openWsFile(filePath, { keepScroll = false } = {}) {
   if (!filePath || !api.wsRead) return;
   const sameFile = wsLoadedPath === filePath;
   wsActivePath = filePath;
+  if (!fileTabs.includes(filePath)) fileTabs.push(filePath);
   if (cover !== 'file') setCover('file');
+  renderFileTabs();
   renderWsFiles();
   renderWsProposals();
 
@@ -1393,19 +1571,24 @@ function handleWsState(next) {
     files: Array.isArray(next.files) ? next.files : [],
     proposals: Array.isArray(next.proposals) ? next.proposals : [],
   };
+  // Unshared files lose their tab.
+  fileTabs = fileTabs.filter((p) => wsState.files.some((f) => f.path === p));
   if (wsActivePath && !wsState.files.some((f) => f.path === wsActivePath)) {
     wsLoadedPath = null;
     wsLoadedHash = null;
     if (cover === 'file') {
-      if (wsState.files.length) {
-        openWsFile(wsState.files[0].path);
+      const next = fileTabs[fileTabs.length - 1];
+      if (next) {
+        openWsFile(next);
         return;
       }
       setCover(null);
     }
     wsActivePath = null;
   }
+  renderFileTabs();
   renderWsFiles();
+  renderRecent();
   if (cover === 'file' && wsActivePath) {
     renderWsProposals();
     const cur = wsState.files.find((f) => f.path === wsActivePath);
@@ -1452,6 +1635,19 @@ function attKindBadge(att) {
   return att.kind || 'ek';
 }
 
+// File type icons (filetypes/<ext>.svg); other types keep the short text badge.
+const FILE_ICONS = { jpg: 'jpg', jpeg: 'jpg', png: 'png', pdf: 'pdf', ppt: 'ppt', pptx: 'ppt', xls: 'xls', xlsx: 'xls', csv: 'xls', ods: 'xls', txt: 'txt', md: 'txt', log: 'txt', zip: 'zip', rar: 'zip', '7z': 'zip', tar: 'zip', gz: 'zip', tgz: 'zip' };
+for (const ext of 'js mjs cjs ts tsx jsx py json html css scss sh bash c h cpp hpp cs java kt go rs rb php swift sql yml yaml toml xml vue svelte lua dart'.split(' ')) FILE_ICONS[ext] = 'code';
+function attKindIcon(att) {
+  const ext = String(att.name || '').toLowerCase().split('.').pop();
+  const icon = FILE_ICONS[ext];
+  if (!icon) return el('span', 'akind', attKindBadge(att));
+  const img = el('img', 'aicon');
+  img.src = `filetypes/${icon}.svg`;
+  img.alt = ext;
+  return img;
+}
+
 function renderPendingAttachments() {
   document.body.classList.toggle('has-att', pendingAtts.length > 0);
   if (!pendingAtts.length) {
@@ -1470,7 +1666,7 @@ function renderPendingAttachments() {
       renderPendingAttachments();
     });
     const shortName = att.name.length > 26 ? `${att.name.slice(0, 22)}…` : att.name;
-    chip.append(el('span', 'akind', attKindBadge(att)), el('span', null, shortName), el('span', 'asize', fmtBytes(att.size)), rm);
+    chip.append(attKindIcon(att), el('span', null, shortName), el('span', 'asize', fmtBytes(att.size)), rm);
     nodes.push(chip);
   }
   attachBarEl.replaceChildren(...nodes);
@@ -1515,6 +1711,98 @@ $('attach-btn')?.addEventListener('click', async () => {
     statusEl.textContent = `Eklenemedi: ${err.message || err}`;
   }
 });
+
+// ---- Dictation: the mic button records the user, local Whisper turns it into text in the composer ----
+const micBtn = $('mic-btn');
+let dictating = false;
+let dictBusy = false;
+
+function renderMic(st = {}) {
+  if (!micBtn) return;
+  micBtn.classList.toggle('recording', dictating);
+  micBtn.classList.toggle('busy', dictBusy);
+  micBtn.setAttribute('aria-pressed', dictating ? 'true' : 'false');
+  micBtn.title = dictating
+    ? (st.loading ? 'Dinliyorum (model yükleniyor)… bitince tekrar bas, Esc iptal' : 'Dinliyorum… bitince tekrar bas, Esc iptal')
+    : dictBusy
+      ? 'Yazıya dökülüyor…'
+      : 'Sesle yaz (Ctrl+Shift+M): konuş, bitince tekrar bas';
+}
+
+// Puts dictated text at the cursor, with a space on either side where needed.
+function insertDictated(text) {
+  const t = text.trim();
+  if (!t) return;
+  const { selectionStart: a, selectionEnd: b, value } = promptEl;
+  const before = value.slice(0, a);
+  const after = value.slice(b);
+  const lead = before && !/\s$/.test(before) ? ' ' : '';
+  const trail = after && !/^\s/.test(after) ? ' ' : '';
+  promptEl.value = before + lead + t + trail + after;
+  const pos = (before + lead + t).length;
+  promptEl.setSelectionRange(pos, pos);
+  promptEl.dispatchEvent(new Event('input'));
+  promptEl.focus();
+}
+
+async function toggleDictation() {
+  if (!api.dictation || dictBusy) return;
+  if (!dictating) {
+    const st = await api.dictation.start().catch((e) => ({ error: e.message || String(e) }));
+    if (!st.recording) {
+      statusEl.textContent = `Sesle yazma başlamadı: ${st.error || 'bilinmeyen hata'}`;
+      return;
+    }
+    dictating = true;
+    statusEl.textContent = 'Dinliyorum: konuştukça yazıyorum. Bitince mikrofona tekrar bas (Esc: iptal).';
+    return renderMic(st);
+  }
+  dictating = false;
+  dictBusy = true;
+  renderMic();
+  statusEl.textContent = 'Son söylediğin yazıya dökülüyor…';
+  const res = await api.dictation.stop().catch((e) => ({ error: e.message || String(e) }));
+  dictBusy = false;
+  renderMic();
+  if (res.error) statusEl.textContent = `Yazıya dökülemedi: ${res.error}`;
+  else if (res.text?.trim()) {
+    statusEl.textContent = '';
+    insertDictated(res.text);
+  } else if (!res.count) statusEl.textContent = 'Ses anlaşılamadı, tekrar dene.';
+  else statusEl.textContent = '';
+}
+
+// While recording, each stretch of speech arrives as soon as the user pauses.
+api.onDictationText?.(({ text }) => insertDictated(text));
+
+function cancelDictation() {
+  if (!dictating) return false;
+  dictating = false;
+  api.dictation?.cancel().catch(() => {});
+  statusEl.textContent = 'Sesle yazma iptal edildi.';
+  renderMic();
+  return true;
+}
+
+micBtn?.addEventListener('click', toggleDictation);
+api.onDictation?.((st) => {
+  if (dictating && !st.recording) dictating = false; // the recorder died
+  renderMic(st);
+});
+api.onDictationTimeout?.(() => dictating && toggleDictation());
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (e.ctrlKey && e.shiftKey && (e.key === 'M' || e.key === 'm')) {
+      e.preventDefault();
+      toggleDictation();
+    } else if (e.key === 'Escape' && cancelDictation()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  },
+  true,
+);
 
 // Drag & drop onto #bottom (or the MCP chat view).
 const composerEl = promptEl.closest('.composer');
@@ -1571,7 +1859,7 @@ function renderMessageAttachments(list) {
     } else {
       const chip = el('span', 'msg-att-chip');
       chip.title = `${att.name} (${fmtBytes(att.size)}) · id: ${att.id}`;
-      chip.append(el('span', 'akind', attKindBadge(att)), el('span', null, att.name || att.id), el('span', 'asize', fmtBytes(att.size)));
+      chip.append(attKindIcon(att), el('span', null, att.name || att.id), el('span', 'asize', fmtBytes(att.size)));
       wrap.append(chip);
     }
   }
@@ -1879,6 +2167,65 @@ $('voice-stop')?.addEventListener('click', () => {
   if (api.voice?.stop) api.voice.stop().catch(() => {});
 });
 api.onVoice?.((st) => renderVoice(st));
+
+// ---- Agent activity: the files each agent session read / edited lately (from their transcripts) ----
+
+const ACT_LABEL = { read: 'okudu', edit: 'düzenledi', write: 'yazdı' };
+
+function agoText(ts) {
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 60) return 'şimdi';
+  if (s < 3600) return `${Math.floor(s / 60)} dk`;
+  return `${Math.floor(s / 3600)} sa`;
+}
+
+function renderActivity() {
+  const list = $('act-list');
+  if (!list) return;
+  const inRoom = new Set((roomState.agents || []).map((a) => a.client));
+  // Sessions of apps in the room first, then the rest; newest first within each.
+  const sessions = [...(roomState.activity || [])].sort((a, b) => inRoom.has(b.client) - inRoom.has(a.client) || b.lastTs - a.lastTs);
+  if (!sessions.length) {
+    list.replaceChildren(el('div', 'act-empty', 'Son 30 dakikada dosya açan ajan yok.'));
+    return;
+  }
+  list.replaceChildren(
+    ...sessions.map((s) => {
+      const info = KNOWN[s.client] || {};
+      const box = el('div', 'act-session');
+      const who = el('div', 'act-who');
+      const nm = el('span', 'name');
+      nm.append(el('b', null, info.name || s.client), el('small', null, s.project ? baseName(s.project) : 'proje bilinmiyor'));
+      if (s.project) nm.title = s.project;
+      who.append(logo(s.client, { name: info.name }), nm);
+      if (inRoom.has(s.client)) {
+        const live = el('i', 'live');
+        live.title = 'Bu uygulama odada';
+        who.append(live);
+      }
+      const ul = el('ul', 'act-files');
+      for (const f of s.files) {
+        const li = el('li');
+        li.title = `${f.path}\n${info.name || s.client} ${ACT_LABEL[f.action]} · tıkla: aç (ajanlarla paylaşılır)`;
+        const name = el('span', 'fname', baseName(f.path));
+        const dir = s.project && f.path.startsWith(s.project + '/') ? f.path.slice(s.project.length + 1).split('/').slice(0, -1).join('/') : '';
+        if (dir) name.append(el('span', 'fdir', `  ${dir}`));
+        li.append(el('span', `act-tag ${f.action}`, ACT_LABEL[f.action]), name, el('span', 'ago', agoText(f.ts)));
+        li.addEventListener('click', async () => {
+          try {
+            const real = await api.wsOpenPath(f.path);
+            openWsFile(real || f.path);
+          } catch (err) {
+            statusEl.textContent = `Açılamadı: ${String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`;
+          }
+        });
+        ul.append(li);
+      }
+      box.append(who, ul);
+      return box;
+    }),
+  );
+}
 
 // ---- Start ----
 

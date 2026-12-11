@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld('agentRoom', {
   wsState: () => ipcRenderer.invoke('ws:state'),
   wsOpen: () => ipcRenderer.invoke('ws:open'),
   wsClose: (file) => ipcRenderer.invoke('ws:close', file),
+  wsOpenPath: (file) => ipcRenderer.invoke('ws:openPath', file),
+  wsForgetRecent: (file) => ipcRenderer.invoke('ws:forgetRecent', file),
   wsRead: (file) => ipcRenderer.invoke('ws:read', file),
   wsApply: (id) => ipcRenderer.invoke('ws:apply', id),
   wsReject: (id) => ipcRenderer.invoke('ws:reject', id),
@@ -66,4 +68,12 @@ contextBridge.exposeInMainWorld('agentRoom', {
     setVoice: (client, patch) => ipcRenderer.invoke('voice:setVoice', client, patch),
   },
   onVoice: (cb) => ipcRenderer.on('voice:state', (_e, state) => cb(state)),
+  dictation: {
+    start: () => ipcRenderer.invoke('dictation:start'),
+    stop: () => ipcRenderer.invoke('dictation:stop'),
+    cancel: () => ipcRenderer.invoke('dictation:cancel'),
+  },
+  onDictation: (cb) => ipcRenderer.on('dictation:state', (_e, state) => cb(state)),
+  onDictationText: (cb) => ipcRenderer.on('dictation:text', (_e, t) => cb(t)),
+  onDictationTimeout: (cb) => ipcRenderer.on('dictation:timeout', () => cb()),
 });

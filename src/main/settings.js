@@ -9,7 +9,9 @@ const DEFAULTS = {
   frameSpeed: 0.6, // radians per second, 0 .. 2
   sendKey: 'ctrl-enter', // 'ctrl-enter' | 'enter'
   history: true, // record messages into the graph memory
-  leftPanel: true, // history panel open
+  leftPanel: true, // left side open (activity bar + side panel)
+  leftView: 'files', // view in the side panel: 'files' | 'activity' | 'history'; '' = side panel closed, bar only
+  recentFiles: [], // files opened in Quorum, newest first (shown under "Son açılanlar")
   rightPanel: true, // agents panel open
   leftWidth: 264, // px, history panel (dragged at its edge)
   rightWidth: 280, // px, agents panel
@@ -22,6 +24,20 @@ const DEFAULTS = {
   limits: {}, // token limit per agent app: { client: { plan, limit, window: '5h' | 'day' | 'week' | 'month' } }
 };
 
+const LEFT_VIEWS = ['files', 'activity', 'history', ''];
+const MAX_RECENT = 20;
+
+// Absolute paths only, no duplicates, newest first.
+function cleanRecent(v) {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  for (const p of v) {
+    if (typeof p === 'string' && p.startsWith('/') && p.length < 4096 && !out.includes(p)) out.push(p);
+    if (out.length >= MAX_RECENT) break;
+  }
+  return out;
+}
+
 // Keeps every value in range, so a hand-edited file cannot break the app.
 function clean(v) {
   const num = (x, min, max, d) => (Number.isFinite(Number(x)) ? Math.min(max, Math.max(min, Number(x))) : d);
@@ -33,6 +49,8 @@ function clean(v) {
     sendKey: v.sendKey === 'enter' ? 'enter' : 'ctrl-enter',
     history: v.history !== false,
     leftPanel: v.leftPanel !== false,
+    leftView: LEFT_VIEWS.includes(v.leftView) ? v.leftView : DEFAULTS.leftView,
+    recentFiles: cleanRecent(v.recentFiles),
     rightPanel: v.rightPanel !== false,
     leftWidth: Math.round(num(v.leftWidth, 180, 560, DEFAULTS.leftWidth)),
     rightWidth: Math.round(num(v.rightWidth, 200, 600, DEFAULTS.rightWidth)),

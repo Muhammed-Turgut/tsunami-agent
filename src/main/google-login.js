@@ -1,6 +1,8 @@
 // Google refuses sign-in from embedded Chromium ("This browser or app may not be secure").
 // Workaround used by other multi-messenger apps: present as Firefox, only on accounts.google.com,
 // and drop the Chromium client-hint headers there. Other sites keep the normal Chrome user agent.
+// The page itself can still see it runs in Chromium, so google-login-preload.js hides those traces there.
+const path = require('path');
 
 const FIREFOX_UA = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0';
 const GOOGLE_AUTH_URLS = ['https://accounts.google.com/*'];
@@ -14,6 +16,9 @@ function isGoogleAuth(url) {
 }
 
 function patchSession(ses) {
+  try {
+    ses.registerPreloadScript({ type: 'frame', id: 'google-login', filePath: path.join(__dirname, 'google-login-preload.js') });
+  } catch {} // already registered
   ses.webRequest.onBeforeSendHeaders({ urls: GOOGLE_AUTH_URLS }, (details, callback) => {
     const headers = { ...details.requestHeaders, 'User-Agent': FIREFOX_UA };
     for (const key of Object.keys(headers)) {

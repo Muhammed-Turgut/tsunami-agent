@@ -14,6 +14,8 @@ const { Usage } = require('./usage');
 const { Workspace } = require('./workspace');
 const { Attachments } = require('./attachments');
 const { Voice } = require('./voice');
+const { Dictation } = require('./dictation');
+const { Activity } = require('./activity');
 
 // GNOME on Wayland restricts always-on-top and click-through windows, so run through XWayland.
 app.commandLine.appendSwitch('ozone-platform', 'x11');
@@ -38,7 +40,9 @@ let settings = null; // same
 let usage = null; // same
 let attachments = null; // same
 const workspace = new Workspace(); // files the human shares with the agents
+const activity = new Activity(); // files the agents are reading / editing, from their transcripts
 const voice = new Voice(); // reads agent messages aloud (off until the user turns it on)
+const dictation = new Dictation(); // turns the user's speech into composer text
 let centerCovered = false;
 const PORT = Number(process.env.AGENT_ROOM_PORT) || DEFAULT_PORT;
 let mcpUrl = null;
@@ -72,6 +76,12 @@ function applySettings(patch = {}) {
   toSettingsWin('settings:changed', s);
   pushFrame();
   return s;
+}
+
+// Every file opened in Quorum goes to the top of "Son açılanlar" in the side panel.
+function rememberRecent(file) {
+  const list = settings.get().recentFiles.filter((p) => p !== file);
+  applySettings({ recentFiles: [file, ...list] });
 }
 
 // Site views are drawn above the page, so they are hidden while history or settings covers the center.
@@ -112,7 +122,7 @@ function updateActive() {
 }
 
 function roomView() {
-  return { ...room.snapshot(), running, mcpUrl, mcpError, usage: usage ? usage.summary() : {} };
+  return { ...room.snapshot(), running, mcpUrl, mcpError, usage: usage ? usage.summary() : {}, activity: safeActivity() };
 }
 
 // For the room_screenshot MCP tool: the control window and, in web mode, the open site (a separate view).
@@ -182,6 +192,14 @@ function guardBounds(win) {
       setTimeout(check, 100);
       setTimeout(check, 500);
     });
+  }
+}
+
+function safeActivity() {
+  try {
+    return activity.summary();
+  } catch {
+    return [];
   }
 }
 
@@ -346,12 +364,22 @@ function registerIpc() {
     const errors = [];
     for (const f of res.canceled ? [] : res.filePaths) {
       try {
-        workspace.open(f);
+        rememberRecent(workspace.open(f).path);
       } catch (e) {
         errors.push(`${path.basename(f)}: ${e.message}`);
       }
     }
     return { ...workspace.state(), errors };
+  });
+  // A file from the agents' activity list: shared like one picked in the dialog, then shown.
+  ipcMain.handle('ws:openPath', (_e, file) => {
+    const real = workspace.open(String(file || '')).path;
+    rememberRecent(real);
+    return real;
+  });
+  // "Son açılanlar": drop one entry, or clear the list.
+  ipcMain.handle('ws:forgetRecent', (_e, file) => {
+    applySettings({ recentFiles: file ? settings.get().recentFiles.filter((p) => p !== file) : [] });
   });
   ipcMain.handle('ws:close', (_e, file) => (workspace.close(file), workspace.state()));
   ipcMain.handle('ws:read', (_e, file) => workspace.read(file));
@@ -384,6 +412,16 @@ function registerIpc() {
     const msg = room.post('user', `📎 Bağlam: önceki oturum (kullanıcı onayladı)\n\n${String(markdown)}`, { to: to && to.length ? to : null });
     return { id: msg.id, recipients: Object.keys(msg.deliveries).length };
   });
+  ipcMain.handle('dictation:start', () => {
+    const st = dictation.start();
+    if (st.recording) voice.hold(true);
+    return st;
+  });
+  ipcMain.handle('dictation:stop', async () => {
+    voice.hold(false);
+    return dictation.stop();
+  });
+  ipcMain.handle('dictation:cancel', () => (voice.hold(false), dictation.cancel()));
   ipcMain.handle('voice:state', () => voice.state());
   ipcMain.handle('voice:setEnabled', (_e, on) => {
     applySettings({ voiceEnabled: !!on });
@@ -462,7 +500,10 @@ app.whenReady().then(() => {
   });
   setInterval(pushRoom, 10_000).unref(); // Claude Code transcripts grow without room events
   room.on('message', recordRoomMessage);
-  room.on('message', (msg, { recipients }) => voice.enqueue(msg, recipients));
+  room.on('message', (msg) => voice.enqueue(msg));
+  dictation.on('state', (st) => control && !control.isDestroyed() && control.webContents.send('dictation:state', st));
+  dictation.on('text', (t) => control && !control.isDestroyed() && control.webContents.send('dictation:text', t));
+  dictation.on('timeout', () => control && !control.isDestroyed() && control.webContents.send('dictation:timeout'));
   voice.on('state', (st) => {
     if (control && !control.isDestroyed()) control.webContents.send('voice:state', st);
     toSettingsWin('voice:state', st);
@@ -506,6 +547,7 @@ app.whenReady().then(() => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   voice.dispose();
+  dictation.dispose();
 });
 process.on('SIGINT', () => app.quit());
 process.on('SIGTERM', () => app.quit());

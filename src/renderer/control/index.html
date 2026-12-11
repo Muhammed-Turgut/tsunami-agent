@@ -45,7 +45,7 @@
       <button id="reload" class="icon" title="Açık sekmeyi yenile" aria-label="Yenile">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
       </button>
-      <button id="toggle-left" class="icon" title="Geçmiş panelini aç/kapa" aria-label="Geçmiş paneli">
+      <button id="toggle-left" class="icon" title="Sol paneli tamamen aç/kapa" aria-label="Sol panel">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
       </button>
       <button id="toggle-right" class="icon" title="Ajanlar panelini aç/kapa" aria-label="Ajanlar paneli">
@@ -60,24 +60,55 @@
     </div>
   </header>
 
-  <!-- Left panel: shared files + history -->
+  <!-- Activity bar (VS Code style): each icon opens its view in the side panel; clicking the open one closes the panel. -->
+  <nav id="actbar" aria-label="Sol panel">
+    <button class="act-btn" data-view="files" type="button" title="Dosyalar" aria-label="Dosyalar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>
+      <span id="ws-dot" class="act-dot" hidden></span>
+    </button>
+    <button class="act-btn" data-view="activity" type="button" title="Ajanlar ne üzerinde" aria-label="Ajan etkinliği">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+    </button>
+    <button class="act-btn" data-view="history" type="button" title="Geçmiş" aria-label="Geçmiş">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+    </button>
+  </nav>
+
+  <!-- Side panel: one view at a time, picked in the activity bar -->
   <aside id="left" class="panel">
     <div class="resizer" data-side="left" title="Genişliği ayarla (çift tık: varsayılan)"></div>
-    <div class="panel-head ws-head">
-      <h3>Dosyalar <span id="ws-badge" class="ws-badge" hidden></span></h3>
-      <button id="ws-open" class="ws-add" title="Ajanların okuyup düzenleme önerebilmesi için dosya seç">+ Dosya aç</button>
-    </div>
-    <ul id="ws-files" class="list ws-files"></ul>
 
-    <div class="panel-head">
-      <h3>Geçmiş</h3>
-    </div>
-    <div class="search">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-      <input id="hist-search" type="search" placeholder="Geçmişte ara…">
-    </div>
-    <div id="hist-sessions" class="panel-scroll"></div>
-    <p id="hist-stats" class="muted"></p>
+    <section class="side-view" data-view="files">
+      <div class="panel-head ws-head">
+        <h3>Dosyalar <span id="ws-badge" class="ws-badge" hidden></span></h3>
+        <button id="ws-open" class="ws-add" title="Ajanların okuyup düzenleme önerebilmesi için dosya seç">+ Dosya aç</button>
+      </div>
+      <ul id="ws-files" class="list ws-files"></ul>
+      <div class="panel-head">
+        <h3>Son açılanlar</h3>
+      </div>
+      <ul id="ws-recent" class="list ws-recent panel-scroll"></ul>
+    </section>
+
+    <section class="side-view" data-view="activity">
+      <div class="panel-head act-head">
+        <h3>Ajanlar ne üzerinde</h3>
+        <span class="hint">son 30 dk</span>
+      </div>
+      <div id="act-list" class="act-list"></div>
+    </section>
+
+    <section class="side-view" data-view="history">
+      <div class="panel-head">
+        <h3>Geçmiş</h3>
+      </div>
+      <div class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input id="hist-search" type="search" placeholder="Geçmişte ara…">
+      </div>
+      <div id="hist-sessions" class="panel-scroll"></div>
+      <p id="hist-stats" class="muted"></p>
+    </section>
   </aside>
 
   <!-- Right panel: sites (web) or agents (MCP) -->
@@ -121,6 +152,7 @@
     </section>
 
     <section id="file-view" class="view" hidden>
+      <div id="file-tabs" class="file-tabs" role="tablist"></div>
       <div class="view-head file-head">
         <button id="file-close" class="icon round" title="Geri dön (Esc)" aria-label="Geri dön">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
@@ -259,10 +291,13 @@
 
   <footer id="bottom">
     <div class="composer">
+      <button id="attach-btn" class="icon attach-btn" type="button" title="Dosya veya resim ekle (sürükle-bırak / Ctrl+V)" aria-label="Dosya ekle">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.6l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.5 3.5 0 0 1 5 5l-9.2 9.2a1.5 1.5 0 0 1-2.1-2.1l8.5-8.5"/></svg>
+      </button>
       <textarea id="prompt" rows="1" placeholder="Mesaj yaz…"></textarea>
       <div class="actions">
-        <button id="attach-btn" class="icon attach-btn" type="button" title="Dosya veya resim ekle (sürükle-bırak / Ctrl+V)" aria-label="Dosya ekle">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.6l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.5 3.5 0 0 1 5 5l-9.2 9.2a1.5 1.5 0 0 1-2.1-2.1l8.5-8.5"/></svg>
+        <button id="mic-btn" class="icon mic-btn" type="button" title="Sesle yaz (Ctrl+Shift+M): konuş, bitince tekrar bas" aria-label="Sesle yaz" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
         </button>
         <button id="relay" class="ghost" title="Açık sekmedeki son cevabı diğer işaretli sitelere gönderir">Cevabı aktar</button>
         <button id="send" class="send" title="İşaretli hepsine gönder" aria-label="Hepsine gönder">

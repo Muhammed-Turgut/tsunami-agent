@@ -39,11 +39,15 @@ class WebMode {
     });
     view.webContents.setWindowOpenHandler(({ url }) => {
       try {
-        if (AUTH_HOSTS.test(new URL(url).hostname)) return { action: 'allow' };
+        if (AUTH_HOSTS.test(new URL(url).hostname)) {
+          // Sign-in popup: a plain window, without Electron's File / Edit / View menu.
+          return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, autoHideMenuBar: true, title: 'Oturum aç' } };
+        }
       } catch {}
       shell.openExternal(url);
       return { action: 'deny' };
     });
+    view.webContents.on('did-create-window', (popup) => popup.removeMenu());
     // Transparent behind the page, so lowering the page's opacity shows what is behind the window.
     view.setBackgroundColor('#00000000');
     view.webContents.on('dom-ready', () => this.applyOpacity(id));

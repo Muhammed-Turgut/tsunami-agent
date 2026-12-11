@@ -258,9 +258,9 @@ body.covered #content { bottom: 0; }
 .row-msg { display: flex; align-items: flex-start; gap: 10px; max-width: 860px; width: 100%; }
 .row-msg.user { align-self: flex-end; flex-direction: row-reverse; }
 .row-msg .logo { margin-top: 2px; }
-.msg { min-width: 0; max-width: 100%; padding: 9px 13px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); }
+.msg { min-width: 0; max-width: 100%; padding: 9px 13px; border-radius: 14px; background: var(--panel); }
 .row-msg.agent .msg { border-top-left-radius: 4px; }
-.row-msg.user .msg { border-top-right-radius: 4px; background: #1d2a4a; border-color: #2c3f6e; }
+.row-msg.user .msg { border-top-right-radius: 4px; background: #2b2d31; }
 .msg.system { align-self: center; background: none; border: none; color: var(--faint); font-size: 12px; padding: 0; }
 .msg .head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
 .msg .head b { color: var(--text); font-weight: 600; }
@@ -442,6 +442,11 @@ code, pre, kbd, #server, #set-mcp, #set-data-dir, #hist-stats, .chip {
 /* ---- Attachments: fixed-height composer chips, drag-drop and bubble previews ---- */
 .attach-btn { width: 32px; height: 32px; border-radius: 50%; color: var(--muted); }
 .attach-btn:hover { color: var(--text); background: var(--hover); }
+.mic-btn { width: 32px; height: 32px; border-radius: 50%; color: var(--muted); }
+.mic-btn:hover { color: var(--text); background: var(--hover); }
+.mic-btn.recording { color: #fff; background: #d93a3a; animation: mic-pulse 1.2s ease-in-out infinite; }
+.mic-btn.busy { color: var(--text); opacity: 0.6; cursor: progress; }
+@keyframes mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(217, 58, 58, 0.5); } 50% { box-shadow: 0 0 0 6px rgba(217, 58, 58, 0); } }
 .composer.dropping { border-color: #8ab4ff; box-shadow: 0 0 0 1px rgba(138, 180, 255, 0.35); }
 
 /* Shares the exact 20px slot above the composer with .mentions so #bottom height never shifts. */
@@ -738,3 +743,192 @@ body.settings-window .top-right > :not(.winctl), body.settings-window #settings-
 body.settings-window #top { grid-template-columns: 1fr auto; }
 body.settings-window .brand img { display: none; }
 body.settings-window .settings-card > .view-head { display: none; }
+
+/* ---- Agent activity: files each agent session is reading / editing (left panel) ---- */
+.act-list { flex: none; max-height: 34%; overflow-y: auto; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.act-empty { padding: 2px 8px 6px; color: var(--faint); font-size: 12.5px; }
+.act-session { padding: 4px 0 6px; }
+.act-who { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 12.5px; }
+.act-who .name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.act-who b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.act-who small { color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.act-who .live { width: 7px; height: 7px; border-radius: 50%; background: #3ecf6e; flex: none; }
+.act-files { list-style: none; margin: 0; padding: 0 0 0 20px; }
+.act-files li { display: flex; align-items: center; gap: 7px; padding: 3px 8px; border-radius: 7px; font-size: 12.5px; cursor: pointer; }
+.act-files li:hover { background: var(--hover); }
+.act-files .fname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.act-files .fdir { color: var(--faint); font-size: 11px; }
+.act-files .ago { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; flex: none; }
+.act-tag { flex: none; font-size: 10px; padding: 0 5px; border-radius: 5px; border: 1px solid var(--line); color: var(--muted); }
+.act-tag.edit { color: #e2b93b; border-color: #6b5a22; }
+.act-tag.write { color: #3ecf6e; border-color: #24693b; }
+
+/* ---- File tabs (like an editor): every opened file stays as a tab above the file view ---- */
+.file-tabs { flex: none; display: flex; overflow-x: auto; overflow-y: hidden; background: var(--side); border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+.file-tabs:empty { display: none; }
+.file-tabs::-webkit-scrollbar { height: 4px; }
+.file-tab { flex: none; display: flex; align-items: center; gap: 6px; max-width: 220px; height: 34px; padding: 0 6px 0 12px; border-right: 1px solid var(--line); color: var(--muted); font-size: 12.5px; cursor: pointer; user-select: none; position: relative; }
+.file-tab:hover { background: var(--hover); color: var(--text); }
+.file-tab.on { background: var(--bg); color: var(--text); }
+.file-tab.on::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent, #8ab4ff); }
+.file-tab .tname { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-tab .tdot { width: 7px; height: 7px; border-radius: 50%; background: #e2b93b; flex: none; }
+.file-tab .tclose { flex: none; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border: none; border-radius: 5px; background: none; color: var(--faint); font-size: 12px; line-height: 1; visibility: hidden; }
+.file-tab:hover .tclose, .file-tab.on .tclose { visibility: visible; }
+.file-tab .tclose:hover { background: var(--line); color: var(--text); }
+.file-tab .ws-file-icon { transform: scale(0.85); }
+/* The tabs show the file name (full path on hover), so the old file header is not shown. */
+#file-view .file-head { display: none; }
+
+/* ---- Message footer: readers on the bottom left, time on the bottom right ---- */
+.msg .foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; min-height: 18px; }
+.msg .foot .time { font-size: 11px; color: var(--faint); margin-left: auto; }
+.msg .readers { display: flex; align-items: center; gap: 6px; }
+.msg .readers .stack { display: flex; align-items: center; }
+.msg .readers .logo { width: 18px; height: 18px; font-size: 9px; margin-right: -5px; box-shadow: 0 0 0 2px var(--panel); }
+.msg .readers .logo:last-child { margin-right: 0; }
+.row-msg.user .msg .readers .logo { box-shadow: 0 0 0 2px #2b2d31; }
+.msg .readers .logo.unread { filter: grayscale(1); opacity: 0.4; }
+
+/* ---- Copy icon: top right of every bubble ---- */
+.msg { position: relative; }
+.msg .head { padding-right: 22px; }
+.msg .copy {
+  position: absolute; top: 6px; right: 6px;
+  width: 22px; height: 22px; padding: 0; display: grid; place-items: center;
+  background: none; border: none; border-radius: 6px; color: var(--faint);
+  opacity: 0.55; cursor: pointer; transition: opacity 0.15s, color 0.15s, background 0.15s;
+}
+.msg:hover .copy { opacity: 1; }
+.msg .copy:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.msg .copy.done { color: #3ecf6e; opacity: 1; }
+.msg .copy svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- Composer floats over the chat: no bar, a fade from the bottom up ---- */
+.chat-col { position: relative; }
+.chat-col > #bottom {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  border-top: none;
+  background: linear-gradient(to top, var(--bg) 0%, var(--bg) 40%, rgba(17, 18, 20, 0.85) 62%, rgba(17, 18, 20, 0) 100%);
+  pointer-events: none; /* the fade lets scrolling and clicks reach the chat; its contents stay clickable */
+}
+.chat-col > #bottom > * { pointer-events: auto; }
+/* The last message can scroll up clear of the composer. */
+#chat-col > .feed { padding-bottom: calc(var(--bottom) + 16px); }
+
+/* ---- In-chat composer: sits a little higher; the fade takes the frame's turning colors ---- */
+.chat-col > #bottom { height: calc(var(--bottom) + 22px); padding-bottom: 28px; }
+#chat-col > .feed { padding-bottom: calc(var(--bottom) + 38px); }
+.chat-col > #bottom::before {
+  content: '';
+  position: absolute; inset: 0;
+  background: var(--frame-glow, none);
+  opacity: calc(var(--frame-glow-alpha, 0) * 0.22);
+  /* Strong at the bottom edge, gone by the top. */
+  -webkit-mask-image: linear-gradient(to top, #000 0%, rgba(0, 0, 0, 0.5) 45%, transparent 100%);
+  mask-image: linear-gradient(to top, #000 0%, rgba(0, 0, 0, 0.5) 45%, transparent 100%);
+  pointer-events: none;
+}
+.chat-col > #bottom > * { position: relative; z-index: 1; }
+
+/* ---- Copy icon: clearer, with room between it and the text ---- */
+.msg { padding-right: 40px; }
+.msg .head { padding-right: 0; }
+.msg .copy { top: 7px; right: 8px; width: 26px; height: 26px; opacity: 1; color: var(--muted); background: rgba(255, 255, 255, 0.06); }
+.msg .copy:hover { color: var(--text); background: rgba(255, 255, 255, 0.12); }
+.msg .copy svg { width: 15px; height: 15px; }
+
+/* ---- Attach button: first in the composer, centered in a white circle ---- */
+.composer { padding-left: 8px; }
+button.attach-btn { width: 34px; height: 34px; flex: none; border-radius: 50%; background: #e6e6e6; border-color: #e6e6e6; color: #111214; }
+button.attach-btn:hover { background: #fff; color: #111214; }
+
+/* ---- Fade behind the in-chat composer: a soft arc, no visible top edge ----
+   Both layers reach 48px above the bar; the dark one is a bottom-centered ellipse (curved top)
+   over a low band that keeps the bottom corners covered. Many stops ease the fade out. */
+.chat-col > #bottom { background: none; }
+.chat-col > #bottom::after,
+.chat-col > #bottom::before { top: -48px; }
+.chat-col > #bottom::after {
+  content: '';
+  position: absolute; left: 0; right: 0; bottom: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 70% 100% at 50% 100%,
+      rgb(17 18 20 / 1) 0%, rgb(17 18 20 / 1) 38%, rgb(17 18 20 / 0.9) 52%, rgb(17 18 20 / 0.7) 64%,
+      rgb(17 18 20 / 0.45) 75%, rgb(17 18 20 / 0.22) 85%, rgb(17 18 20 / 0.07) 93%, rgb(17 18 20 / 0) 100%),
+    linear-gradient(to top,
+      rgb(17 18 20 / 1) 0%, rgb(17 18 20 / 0.85) 18%, rgb(17 18 20 / 0.5) 32%, rgb(17 18 20 / 0.18) 44%, rgb(17 18 20 / 0) 55%);
+}
+.chat-col > #bottom::before {
+  z-index: 0;
+  -webkit-mask-image: radial-gradient(ellipse 60% 100% at 50% 100%, #000 0%, rgb(0 0 0 / 0.6) 40%, rgb(0 0 0 / 0.25) 70%, transparent 100%);
+  mask-image: radial-gradient(ellipse 60% 100% at 50% 100%, #000 0%, rgb(0 0 0 / 0.6) 40%, rgb(0 0 0 / 0.25) 70%, transparent 100%);
+}
+/* Paint order: dark fade, then the colored glow, then the composer. */
+.chat-col > #bottom { z-index: 2; }
+.chat-col > #bottom::after { z-index: 0; }
+.chat-col > #bottom::before { z-index: 1; }
+.chat-col > #bottom > * { z-index: 2; }
+
+/* ---- @mention picker: plain logo + name, no box; a little room above the composer ---- */
+.mentions { margin-bottom: 6px; gap: 14px; }
+.mchip { gap: 6px; padding: 0 2px; background: none; border: none; border-radius: 0; opacity: 0.65; transition: opacity 0.12s; }
+.mchip.on, .mchip:hover { background: none; opacity: 1; }
+.mchip.on span:last-child { font-weight: 600; }
+/* The resume card's agent toggles share .mchip but keep their box. */
+.resume-to .mchip { padding: 0 9px 0 3px; background: var(--panel); border: 1px solid var(--line); border-radius: 11px; opacity: 1; }
+.resume-to .mchip.on { background: var(--hover); border-color: var(--c); }
+.resume-to .mchip.off { opacity: 0.45; border-style: dashed; }
+
+/* ---- Composer symmetry: buttons and the first line of text share one center line ---- */
+.composer { align-items: center; padding: 8px; }
+#prompt, .prompt-backdrop { line-height: 20px; padding: 12px 0; }
+.prompt-wrap { margin: 0 4px; }
+
+/* ---- Composer: no outline; dragging a file over it still shows a soft ring ---- */
+.composer, .composer:focus-within { border-color: transparent; }
+.composer.dropping { border-color: transparent; box-shadow: 0 0 0 1px rgba(138, 180, 255, 0.45); }
+
+/* ---- Agent list buttons (Kur / Davet): square corners, hairline outline ---- */
+.list .btns button { border-radius: 0; border-width: 0.5px; border-color: rgba(255, 255, 255, 0.12); }
+.list .btns button:hover { border-color: rgba(255, 255, 255, 0.28); }
+
+/* ---- Left side, VS Code style: activity bar + one view at a time in the side panel ---- */
+#actbar {
+  position: fixed; top: var(--top); bottom: 0; left: 0; width: var(--actbar, 48px); z-index: 6;
+  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0 64px;
+  background: var(--bg); border-right: 1px solid var(--line);
+}
+.act-btn {
+  position: relative; display: grid; place-items: center; width: 48px; height: 44px; padding: 0;
+  background: none; border: none; border-radius: 0; color: var(--faint); cursor: pointer;
+}
+.act-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.act-btn:hover { color: var(--text); }
+.act-btn.on { color: var(--text); }
+.act-btn.on::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2px; background: var(--text); }
+.act-dot { position: absolute; top: 9px; right: 11px; width: 7px; height: 7px; border-radius: 50%; background: #e2b93b; }
+.act-dot[hidden] { display: none; }
+
+#left { left: var(--actbar, 48px); width: var(--side-w); }
+.side-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.side-view[hidden] { display: none; }
+/* Each view has the whole panel height now. */
+.side-view .ws-files { max-height: 45%; }
+.side-view .act-list { flex: 1; max-height: none; border-bottom: none; }
+.ws-recent li { gap: 8px; padding: 6px 8px; }
+.ws-recent li.open b { color: var(--muted); }
+.ws-recent .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+body.no-left #actbar { display: none; }
+body.no-side #left { display: none; }
+/* The settings gear sits at the bottom of the bar. */
+#settings-btn { left: 5px; bottom: 10px; border: none; background: none; }
+body.no-left #settings-btn { left: 12px; border: 1px solid var(--line); background: var(--panel); }
+body.settings-window #actbar { display: none !important; }
+#left { padding-bottom: 12px; }
+
+/* ---- Attachment chips: file type icon, no outline ---- */
+.aicon { width: 16px; height: 16px; flex: none; display: block; }
+.achip { border: none; padding-left: 4px; background: var(--panel); }

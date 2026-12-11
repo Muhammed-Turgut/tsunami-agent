@@ -30,7 +30,6 @@ const ST_WORKER = path.join(__dirname, 'supertonic-worker.py');
 const ST_RATE = 44100; // Supertonic-3 output rate
 const ENGINES = ['piper', 'supertonic'];
 const MAX_QUEUE = 20; // older messages are dropped past this, so the voice never lags far behind
-const TURN_WAIT_MS = 8000; // how long a round waits for the agent whose turn it is before moving on
 const DEFAULT_ORDER = ['claude-code', 'antigravity', 'copilot-cli', 'gemini-cli', 'codex', 'cursor'];
 
 function commandExists(cmd) {
@@ -83,17 +82,14 @@ class Voice extends EventEmitter {
     this.enabled = false;
     this.queue = []; // [{ name, client, sentences }]
     this.current = null; // { name, client, ids: [...], player }
-    this.order = [...DEFAULT_ORDER]; // speaking order by client app
-    // After a user message, answers are spoken in this.order: { clients: [...], idx, spoken: Set, waitSince }.
-    this.round = null;
-    this.roundTimer = null;
+    this.order = [...DEFAULT_ORDER]; // how the stage lists agent apps; messages are spoken in arrival order
     this.workers = new Map(); // Piper model path or 'supertonic' -> { proc, buf, sampleRate }
     this.nextId = 1;
     this.chunks = new Map(); // request id -> handler(chunk|null)
-    this.lastSpeaker = null;
     this.error = null;
     this.overrides = {}; // client -> { st, piper, pitch, speed } chosen by the user (settings.voices)
     this.idleTimer = null;
+    this.held = false; // true while the user dictates
   }
 
   // The user's voice choices per agent app; the next message (not the one playing) uses them.
@@ -151,7 +147,7 @@ class Voice extends EventEmitter {
       previewing: !!this.current?.preview,
       queue: this.queue.length,
       order: [...this.order],
-      waitingFor: this.round && !this.current ? (this.round.clients[this.round.idx] ?? null) : null,
+      waitingFor: null,
       error: this.error,
       engine,
       engineChoice: this.engine,
@@ -194,17 +190,11 @@ class Voice extends EventEmitter {
     this.changed();
   }
 
-  rank(client) {
-    const i = this.order.indexOf(client);
-    return i < 0 ? this.order.length : i;
-  }
-
-  // A room message. Only finished chat messages from agents are spoken.
-  // A message from the user starts a round: the agents it went to answer in this.order.
-  // recipients: the agents the message was delivered to ([{ client }]).
-  enqueue(msg, recipients = []) {
-    if (!this.enabled || msg.kind !== 'chat') return;
-    if (msg.from === 'user') return this.startRound(recipients);
+  // A room message. Only finished chat messages from agents are spoken, one at a time, in the order
+  // they reached the room, so the voice follows the conversation (two messages from one agent stay apart
+  // if another agent spoke in between). The speaker's name is not read out: each agent has its own voice.
+  enqueue(msg) {
+    if (!this.enabled || msg.kind !== 'chat' || msg.from === 'user') return;
     const name = msg.fromName || 'ajan';
     const text = toSpeech(msg.text);
     if (!text.trim()) return;
@@ -216,43 +206,21 @@ class Voice extends EventEmitter {
     this.pump();
   }
 
-  startRound(recipients) {
-    const clients = [...new Set(recipients.filter(Boolean).map((a) => a.client).filter(Boolean))];
-    clients.sort((a, b) => this.rank(a) - this.rank(b));
-    this.round = clients.length ? { clients, idx: 0, spoken: new Set(), waitSince: Date.now() } : null;
-    this.changed();
-    this.pump();
-  }
-
-  // The next queued message to speak: in a round, the agent whose turn it is (waiting up to
-  // TURN_WAIT_MS for it); otherwise, and for agents outside the round, the oldest message.
-  pickNext() {
-    clearTimeout(this.roundTimer);
-    const r = this.round;
-    while (r && r.idx < r.clients.length) {
-      const client = r.clients[r.idx];
-      const i = this.queue.findIndex((q) => q.client === client);
-      if (i >= 0) {
-        r.spoken.add(client);
-        return this.queue.splice(i, 1)[0];
-      }
-      const waited = Date.now() - r.waitSince;
-      if (!r.spoken.has(client) && waited < TURN_WAIT_MS) {
-        this.roundTimer = setTimeout(() => this.pump(), TURN_WAIT_MS - waited + 20);
-        return null;
-      }
-      r.idx++;
-      r.waitSince = Date.now();
+  // While the user dictates, nothing is played (the microphone would hear it). The message that was
+  // playing goes back to the front of the queue and starts again when the hold ends.
+  hold(on) {
+    this.held = !!on;
+    if (this.held && this.current) {
+      const cur = this.current;
+      if (!cur.preview && cur.item) this.queue.unshift(cur.item);
+      this.skip();
     }
-    this.round = null;
-    return this.queue.shift() ?? null;
+    if (!this.held) this.pump();
   }
 
   // Stops the current message and empties the queue.
   stop() {
     this.queue = [];
-    this.round = null;
-    clearTimeout(this.roundTimer);
     this.skip();
   }
 
@@ -307,7 +275,6 @@ class Voice extends EventEmitter {
     const sample = String(text || `Merhaba, ben ${label}. Odadaki sesim böyle duyulacak.`).slice(0, 300);
     const sentences = splitSentences(sample).filter((s) => s.trim());
     this.error = null;
-    this.lastSpeaker = null; // the next real message says who is talking again
     this.speak({ name: label, client, sentences, preview: true }, this.profile(client, extra), sentences);
     clearTimeout(this.idleTimer);
     if (!this.enabled) {
@@ -409,18 +376,10 @@ class Voice extends EventEmitter {
   }
 
   pump() {
-    if (this.current || !this.enabled) return;
-    if (!this.queue.length) {
-      if (this.round) this.pickNext(); // keeps the wait timer going, or ends the round
-      return this.changed();
-    }
-    const item = this.pickNext();
+    if (this.current || !this.enabled || this.held) return;
+    const item = this.queue.shift();
     if (!item) return this.changed();
-    const { name, sentences } = item;
-    // Say who is talking when the speaker changes.
-    const parts = name !== this.lastSpeaker ? [`${name}.`, ...sentences] : sentences;
-    this.lastSpeaker = name;
-    this.speak(item, this.profile(item.client), parts);
+    this.speak(item, this.profile(item.client), item.sentences);
   }
 
   // Plays one message (or preview) with the given profile; the queue moves on when it ends.
@@ -466,7 +425,6 @@ class Voice extends EventEmitter {
     player.on('close', () => {
       if (this.current !== cur) return;
       this.current = null;
-      if (this.round) this.round.waitSince = Date.now();
       this.changed();
       this.pump();
     });
@@ -486,7 +444,6 @@ class Voice extends EventEmitter {
     player.on('close', () => {
       if (this.current !== cur) return;
       this.current = null;
-      if (this.round) this.round.waitSince = Date.now();
       this.changed();
       this.pump();
     });
@@ -495,7 +452,6 @@ class Voice extends EventEmitter {
 
   dispose() {
     this.enabled = false;
-    clearTimeout(this.roundTimer);
     clearTimeout(this.idleTimer);
     this.stop();
     this.killWorkers();

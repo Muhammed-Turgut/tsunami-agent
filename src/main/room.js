@@ -198,7 +198,12 @@ class Room extends EventEmitter {
       })),
       messages: this.messages.slice(-200).map(({ deliveries, ...m }) => ({
         ...m,
-        deliveries: Object.entries(deliveries).map(([id, status]) => ({ id, name: this.agents.get(id)?.name ?? id, status })),
+        deliveries: Object.entries(deliveries).map(([id, status]) => ({
+          id,
+          name: this.agents.get(id)?.name ?? id,
+          client: this.agents.get(id)?.client ?? null,
+          status,
+        })),
       })),
     };
   }
