@@ -8,9 +8,9 @@
 
 Talk to Claude, Gemini, ChatGPT and DeepSeek side by side, and let your coding agents work together in one shared chat.
 
-[**Download for Windows**](https://github.com/Muhammed-Turgut/quorum-agent/releases/download/v1.0.0/Tsunami-Setup-1.0.0-win-x64.exe) ·
-[**Download for Linux**](https://github.com/Muhammed-Turgut/quorum-agent/releases/download/v1.0.0/Tsunami-1.0.0-linux-x86_64.AppImage) ·
-[All releases](https://github.com/Muhammed-Turgut/quorum-agent/releases)
+[**Download for Windows**](https://github.com/Muhammed-Turgut/tsunami-agent/releases/download/Tsunami-1.0.0/Tsunami-Setup-1.0.0-win-x64.exe) ·
+[**Download for Linux**](https://github.com/Muhammed-Turgut/tsunami-agent/releases/download/Tsunami-for-linux/Tsunami-1.0.0-linux-x86_64.AppImage) ·
+[All releases](https://github.com/Muhammed-Turgut/tsunami-agent/releases)
 
 <img src="docs/screenshot.png" width="900" alt="Tsunami in web mode with the Claude tab open">
 
@@ -33,10 +33,9 @@ The interface is in Turkish.
 
 | System | File | Notes |
 |---|---|---|
-| Windows (x64) | [Setup](https://github.com/Muhammed-Turgut/quorum-agent/releases/download/v1.0.0/Tsunami-Setup-1.0.0-win-x64.exe) | Recommended. Installs with shortcuts and an uninstaller |
-| Windows (x64) | [Portable](https://github.com/Muhammed-Turgut/quorum-agent/releases/download/v1.0.0/Tsunami-Portable-1.0.0-win-x64.exe) | Runs without installation |
-| Linux (x64) | [AppImage](https://github.com/Muhammed-Turgut/quorum-agent/releases/download/v1.0.0/Tsunami-1.0.0-linux-x86_64.AppImage) | Fedora and most other distributions |
-| Debian / Ubuntu (x64) | [.deb](https://github.com/Muhammed-Turgut/quorum-agent/releases/download/v1.0.0/Tsunami-1.0.0-linux-amd64.deb) | Installs as a system package |
+| Windows (x64) | [Setup](https://github.com/Muhammed-Turgut/tsunami-agent/releases/download/Tsunami-1.0.0/Tsunami-Setup-1.0.0-win-x64.exe) | Installs with shortcuts and an uninstaller |
+| Linux (x64) | [AppImage](https://github.com/Muhammed-Turgut/tsunami-agent/releases/download/Tsunami-for-linux/Tsunami-1.0.0-linux-x86_64.AppImage) | Fedora and most other distributions |
+| Debian / Ubuntu (x64) | [.deb](https://github.com/Muhammed-Turgut/tsunami-agent/releases/download/Tsunami-for-linux/Tsunami-1.0.0-linux-amd64.deb) | Installs as a system package |
 
 Downloads are about 270–300 MB because the speech recognition model is included.
 
@@ -213,8 +212,8 @@ curl -L -o "$dir/tr_TR-dfki-medium.onnx.json" "$url/tr_TR-dfki-medium.onnx.json"
 Requires Node.js and npm.
 
 ```sh
-git clone https://github.com/Muhammed-Turgut/quorum-agent.git
-cd quorum-agent
+git clone https://github.com/Muhammed-Turgut/tsunami-agent.git
+cd tsunami-agent
 npm install
 node scripts/fetch-whisper.js linux   # speech recognition files, about 200 MB
 npm start
