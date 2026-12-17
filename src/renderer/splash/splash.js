@@ -1,18 +1,9 @@
-// Startup splash: plays the video once, shows the logo for its last seconds, then closes the window.
+// Startup splash: shows the logo on the app's background color, then closes the window.
 // main.js opens the main window when this one closes.
-const LOGO_SECONDS = 3;
-const video = document.getElementById('video');
-const logo = document.getElementById('logo');
-
-function tick() {
-  if (video.duration && video.currentTime >= video.duration - LOGO_SECONDS) logo.classList.add('on');
-  else requestAnimationFrame(tick);
-}
-tick();
+const SPLASH_MS = 3000;
 
 const done = () => window.close();
-video.addEventListener('ended', done);
-video.addEventListener('error', done);
+setTimeout(done, SPLASH_MS);
 // A click, Escape, Enter or Space skips it.
 window.addEventListener('click', done);
 window.addEventListener('keydown', (e) => ['Escape', 'Enter', ' '].includes(e.key) && done());

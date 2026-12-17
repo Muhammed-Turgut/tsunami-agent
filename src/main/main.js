@@ -46,8 +46,8 @@ const dictation = new Dictation(); // turns the user's speech into composer text
 let centerCovered = false;
 const PORT = Number(process.env.AGENT_ROOM_PORT) || DEFAULT_PORT;
 const APP_ICON = path.join(__dirname, '../renderer/control/quorum.png'); // taskbar / window switcher
-const SPLASH_MAX_MS = 20_000; // the video is 10 s
-let splash = null; // startup video window, null once it closed
+const SPLASH_MAX_MS = 8_000; // the splash closes itself after 3 s (splash.js)
+let splash = null; // startup logo window, null once it closed
 let quitting = false;
 let mcpUrl = null;
 let mcpError = null;
@@ -246,24 +246,23 @@ function openSettingsWindow(focus = '') {
   if (control && !control.isDestroyed()) control.webContents.send('settings:window', true);
 }
 
-// The startup video. The main window loads hidden behind it and is shown when the splash closes
-// (video over, skipped, or failed).
+// The startup logo. The main window loads hidden behind it and is shown when the splash closes
+// (time over, skipped, or failed). Resolves once the logo is drawn: the rest of the startup is heavy
+// and would otherwise delay it.
 function openSplash() {
   splash = new BrowserWindow({
-    // Covers the whole screen; if the desktop refuses full screen, it is still as big as the main window.
+    show: false, // shown with the logo already drawn, never as an empty window
+    // Same size and place as the main window (createControl), which then takes over without a jump.
     width: 1400,
     height: 900,
-    center: true,
-    fullscreen: true,
     title: 'Quorum',
     icon: APP_ICON,
     frame: false,
-    backgroundColor: '#0b3a66',
+    backgroundColor: '#111214',
     webPreferences: { backgroundThrottling: false },
   });
   splash.removeMenu();
-  splash.loadFile(path.join(__dirname, '../renderer/splash/index.html'));
-  // Never leave the user stuck behind a video that does not play.
+  // Never leave the user stuck behind a splash that does not close.
   const guard = setTimeout(() => splash && splash.destroy(), SPLASH_MAX_MS);
   splash.webContents.on('render-process-gone', () => splash && splash.destroy());
   splash.on('closed', () => {
@@ -273,6 +272,12 @@ function openSplash() {
     control.show();
     control.focus();
   });
+  const win = splash;
+  win.once('ready-to-show', () => win.show());
+  return win
+    .loadFile(path.join(__dirname, '../renderer/splash/index.html'))
+    .then(() => win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))'))
+    .catch(() => {}); // closed or failed while loading: carry on without it
 }
 
 function createControl() {
@@ -521,7 +526,7 @@ if (!gotLock) {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!gotLock) return;
   settings = new Settings(app.getPath('userData'));
   memory = new Memory(path.join(app.getPath('userData'), 'memory'));
@@ -545,8 +550,11 @@ app.whenReady().then(() => {
     if (control && !control.isDestroyed()) control.webContents.send('voice:state', st);
     toSettingsWin('voice:state', st);
   });
-  openSplash();
+  // A splash closed early resolves nothing more, so do not wait on it past its own lifetime.
+  await Promise.race([openSplash(), new Promise((r) => splash.once('closed', r))]);
+  if (quitting) return;
   control = createControl();
+  if (!splash) control.show(); // it was closed before there was a window to show
   web = new WebMode(control);
   registerIpc();
   control.on('closed', () => app.quit());
@@ -582,6 +590,8 @@ app.whenReady().then(() => {
   }
 });
 
+// Without this, a splash that closes before the main window exists would quit the app.
+app.on('window-all-closed', () => control && app.quit());
 app.on('before-quit', () => (quitting = true));
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
