@@ -1,4 +1,4 @@
-// Shared files: the human opens files in Quorum, every agent in the room can read them over MCP and
+// Shared files: the human opens files in Tsunami, every agent in the room can read them over MCP and
 // propose edits. An edit is only a proposal: it is written to disk after the human clicks "Uygula".
 // Pure Node (no Electron) so it can be tested on its own.
 //
@@ -25,7 +25,8 @@ const SECRET = [
 ];
 
 const hashOf = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
-const isSecret = (p) => SECRET.some((re) => re.test(p));
+// The patterns use /, so Windows paths are brought to that form first.
+const isSecret = (p, sep = path.sep) => SECRET.some((re) => re.test(p.split(sep).join('/')));
 
 class Workspace extends EventEmitter {
   constructor() {
@@ -71,7 +72,7 @@ class Workspace extends EventEmitter {
     if (real && this.files.has(real)) return this.files.get(real);
     const byName = [...this.files.values()].filter((f) => f.name === want);
     if (byName.length === 1) return byName[0];
-    throw new Error(`paylaşılmamış dosya: ${want}. Sadece kullanıcının Quorum'da açtığı dosyalar okunabilir (ws_list).`);
+    throw new Error(`paylaşılmamış dosya: ${want}. Sadece kullanıcının Tsunami'de açtığı dosyalar okunabilir (ws_list).`);
   }
 
   // Reads from disk (the file may have been changed by an editor) and refreshes the stored hash.

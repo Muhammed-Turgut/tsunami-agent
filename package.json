@@ -1,18 +1,136 @@
 {
   "name": "agent-room",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Desktop room for talking to several AI agents at once (web mode + MCP mode) with a screen-border overlay.",
   "main": "src/main/main.js",
   "private": true,
   "scripts": {
     "start": "ELECTRON_OZONE_PLATFORM_HINT=x11 electron . --ozone-platform=x11 --enable-transparent-visuals",
-    "demo": "ELECTRON_OZONE_PLATFORM_HINT=x11 electron . --ozone-platform=x11 --enable-transparent-visuals --demo"
+    "demo": "ELECTRON_OZONE_PLATFORM_HINT=x11 electron . --ozone-platform=x11 --enable-transparent-visuals --demo",
+    "build:linux": "node scripts/fetch-whisper.js linux && electron-builder --linux --publish never",
+    "build:win": "node scripts/fetch-whisper.js win && LANG=C.UTF-8 electron-builder --win --publish never",
+    "build:win:podman": "sh scripts/build-win-podman.sh"
   },
   "devDependencies": {
-    "electron": "^38.8.6"
+    "electron": "^38.8.6",
+    "electron-builder": "^26.18.0"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
+  },
+  "author": "Muhammed Turgut <Muhammed-Turgut@users.noreply.github.com>",
+  "homepage": "https://github.com/Muhammed-Turgut/quorum-agent",
+  "build": {
+    "appId": "io.github.muhammedturgut.tsunami",
+    "productName": "Tsunami",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!**/__pycache__/**"
+    ],
+    "asarUnpack": [
+      "src/main/*.py"
+    ],
+    "electronLanguages": [
+      "tr",
+      "en-US"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "src/renderer/control/quorum.png",
+      "category": "Development",
+      "executableName": "tsunami",
+      "executableArgs": [
+        "--ozone-platform=x11",
+        "--enable-transparent-visuals"
+      ],
+      "artifactName": "Tsunami-${version}-linux-${arch}.${ext}",
+      "desktop": {
+        "entry": {
+          "StartupWMClass": "agent-room"
+        }
+      },
+      "extraResources": [
+        {
+          "from": "vendor/whisper/linux",
+          "to": "whisper"
+        },
+        {
+          "from": "vendor/whisper/model",
+          "to": "whisper"
+        }
+      ]
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "src/renderer/control/quorum.png",
+      "artifactName": "Tsunami-${version}-win-x64.${ext}",
+      "extraResources": [
+        {
+          "from": "vendor/whisper/win",
+          "to": "whisper"
+        },
+        {
+          "from": "vendor/whisper/model",
+          "to": "whisper"
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "Tsunami-Portable-${version}-win-x64.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Tsunami",
+      "installerLanguages": [
+        "tr_TR",
+        "en_US"
+      ],
+      "artifactName": "Tsunami-Setup-${version}-win-x64.${ext}"
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libgomp1"
+      ]
+    }
   }
 }

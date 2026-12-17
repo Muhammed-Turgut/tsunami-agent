@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:">
-  <title>agent-room</title>
+  <title>Tsunami</title>
   <link rel="stylesheet" href="fonts/fonts.css">
   <link rel="stylesheet" href="control.css">
 </head>
@@ -11,7 +11,7 @@
   <!-- Top bar: (empty, drag area) | Web/MCP switch (centered) | reload, panel toggles side by side, window buttons -->
   <header id="top">
     <div class="top-left">
-      <div class="brand"><img src="brand.png" alt="" width="46" height="24"><span>Quorum</span></div>
+      <div class="brand"><img src="brand.png" alt="" width="46" height="24"><span>Tsunami</span></div>
       <span id="usage-total" class="usage-total" title="Bugün tüm ajanların harcadığı token (girdi + çıktı). Ayrıntı: Ayarlar"></span>
     </div>
 
@@ -247,6 +247,10 @@
 
         <h3>Ses</h3>
         <label class="row">
+          <span>Sesle yazmayı açılışta hazırla<small>Model uygulamayla birlikte yüklenir, ilk kayıtta beklemezsin (~500 MB bellek). Mikrofon yalnız düğmeye basınca açılır</small></span>
+          <input id="set-dictation-preload" type="checkbox">
+        </label>
+        <label class="row">
           <span>Sesli okuma (TTS)<small id="set-voice-status">Ajan mesajlarını yerel TTS (Piper / eSpeak) ile sırayla seslendirir</small></span>
           <input id="set-voice-enabled" type="checkbox">
         </label>
@@ -274,7 +278,7 @@
 
         <h3>MCP</h3>
         <label class="row">
-          <span>Ajanlar ekran görüntüsü alabilir<small>room_screenshot: sadece Quorum penceresi, diske kaydedilmez, yalnızca isteyen ajana gider</small></span>
+          <span>Ajanlar ekran görüntüsü alabilir<small>room_screenshot: sadece Tsunami penceresi, diske kaydedilmez, yalnızca isteyen ajana gider</small></span>
           <input id="set-screenshots" type="checkbox">
         </label>
         <label class="row">

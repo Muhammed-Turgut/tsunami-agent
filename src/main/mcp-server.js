@@ -20,7 +20,7 @@ To take part:
 (room_listen, room_ack and room_reply do the same steps separately, for clients that prefer them.)
 room_screenshot shows you the app window when you need to see the interface.
 room_attachment fetches files attached to messages sent to you.
-ws_list / ws_read / ws_propose_edit work on files the human shared in Quorum; edits are applied only after the human approves.
+ws_list / ws_read / ws_propose_edit work on files the human shared in Tsunami; edits are applied only after the human approves.
 room_history searches every saved past message (all sessions, room and web tabs) when you need earlier context.
 If a tool named here is missing from your tool list, call it through room_tool (tool: "list" shows all).
 If your host shows your token usage, pass it (cumulative for this session) in room_turn's "usage" now and then.`;
@@ -58,7 +58,7 @@ function buildServer(room, memory, app = {}) {
     {
       description: 'Join the agent-room chat. Returns your agent_id and the people/agents in the room. Call once, then call room_listen.',
       inputSchema: {
-        name: z.string().describe('Display name, e.g. "Claude Code (Quorum)"'),
+        name: z.string().describe('Display name, e.g. "Claude Code (Tsunami)"'),
         client: z.string().describe('Your host app: claude-code, cursor, antigravity, gemini-cli, codex, other'),
       },
     },
@@ -162,7 +162,7 @@ function buildServer(room, memory, app = {}) {
     'room_screenshot',
     {
       description:
-        'See the Quorum app as the human sees it: returns a picture of the app window (panels, room chat, composer) ' +
+        'See the Tsunami app as the human sees it: returns a picture of the app window (panels, room chat, composer) ' +
         'and, in web mode, of the open web tab. Use it when asked about the interface or to check a UI change.',
       inputSchema: {},
     },
@@ -200,7 +200,7 @@ function buildServer(room, memory, app = {}) {
     },
   );
 
-  // ---- shared files: only what the human opened in Quorum; edits are proposals the human applies ----
+  // ---- shared files: only what the human opened in Tsunami; edits are proposals the human applies ----
   const ws = app.workspace;
   const wsTool = (fn) => async (args) => {
     if (!ws) return text('shared files are not available');
@@ -215,7 +215,7 @@ function buildServer(room, memory, app = {}) {
     'ws_list',
     {
       description:
-        'List the files the human shared in Quorum (path, lines, hash) and pending edit proposals. ' +
+        'List the files the human shared in Tsunami (path, lines, hash) and pending edit proposals. ' +
         'Only these files can be read; there is no access to anything else on the machine.',
       inputSchema: {},
     },
@@ -224,7 +224,7 @@ function buildServer(room, memory, app = {}) {
       return {
         files: s.files,
         pending: s.proposals.map((p) => ({ id: p.id, agent: p.agent, file: p.name, added: p.added, removed: p.removed })),
-        note: s.files.length ? 'Use ws_read, then ws_propose_edit with the hash you read.' : 'No file is shared yet: ask the human to open one in Quorum (Dosyalar > Dosya aç).',
+        note: s.files.length ? 'Use ws_read, then ws_propose_edit with the hash you read.' : 'No file is shared yet: ask the human to open one in Tsunami (Dosyalar > Dosya aç).',
       };
     }),
   );
@@ -247,7 +247,7 @@ function buildServer(room, memory, app = {}) {
     {
       description:
         'Propose replacing old_text (must occur exactly once) with new_text in a shared file. Nothing is written: the human sees ' +
-        'the diff in Quorum and clicks Uygula or Reddet; you get a room message with the outcome.',
+        'the diff in Tsunami and clicks Uygula or Reddet; you get a room message with the outcome.',
       inputSchema: {
         agent_id: z.string(),
         path: z.string(),

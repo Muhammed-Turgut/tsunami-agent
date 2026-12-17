@@ -1,14 +1,19 @@
 // Speech to text for the composer, fully on this machine. Pure Node (no Electron).
-// The microphone is recorded with parecord (or arecord) as raw 16 kHz mono PCM; a warm faster-whisper
-// process (whisper-worker.py) turns it into text. The model starts loading when recording starts,
-// so it is usually ready by the time the user stops talking.
+// The microphone is recorded with parecord (or arecord; on Windows the audio bridge) as raw 16 kHz mono PCM; a warm Whisper
+// process turns it into text: the whisper.cpp server shipped with the app (whisper-server.js), or, when that is
+// missing, faster-whisper in Python (whisper-worker.py). The model is loaded when the app starts (setKeepWarm) or
+// when recording starts, so it is usually ready by the time the user stops talking.
 const { EventEmitter } = require('events');
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { commandExists, findPython, pythonEnv } = require('./platform');
+const { WhisperServer, findBundled } = require('./whisper-server');
 
-const WORKER = path.join(__dirname, 'whisper-worker.py');
+// Python cannot read inside app.asar; the packaged app keeps the workers next to it (asarUnpack in package.json).
+const UNPACKED = __dirname.replace('app.asar', 'app.asar.unpacked');
+const WORKER = path.join(UNPACKED, 'whisper-worker.py');
 const RATE = 16000;
 const MAX_SECONDS = 300; // a forgotten recording stops by itself
 const IDLE_MS = 5 * 60_000; // the model is unloaded after this long without dictation
@@ -19,26 +24,18 @@ const PREROLL_FRAMES = 15; // 0.3 s kept before speech starts, so the first syll
 const MIN_SPEECH_RMS = 300; // a frame quieter than this is never speech
 const SILENT_PEAK = 300; // a muted microphone records zeros; under this the whole recording counts as silence
 
-function commandExists(cmd) {
-  return (process.env.PATH || '').split(path.delimiter).some((dir) => {
-    try {
-      fs.accessSync(path.join(dir, cmd), fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
-
 class Dictation extends EventEmitter {
-  constructor({ python = 'python3', model = process.env.QUORUM_WHISPER_MODEL || 'small', language = 'tr' } = {}) {
+  // audio: an AudioBridge, used where the Linux audio tools do not exist (Windows).
+  constructor({ audio = null, bundled = findBundled(), model = process.env.QUORUM_WHISPER_MODEL || 'small', language = 'tr' } = {}) {
     super();
-    this.python = python;
+    this.audio = audio;
+    this.bundled = bundled; // { dir, exe, model } of the shipped whisper.cpp, or null
+    this.keepWarm = false; // the model stays loaded while the app runs
     this.model = model;
     this.language = language;
-    this.installed = null; // null: not checked yet
+    this.python = null; // the Python that has faster-whisper; null: not found yet
     this.rec = null; // { proc, chunks, timer }
-    this.worker = null; // { proc, buf, ready }
+    this.worker = null; // Python: { proc, buf, ready }; shipped: { server, ready }
     this.pending = new Map(); // id -> { resolve, file }
     this.nextId = 1;
     this.transcribing = 0;
@@ -54,13 +51,20 @@ class Dictation extends EventEmitter {
     this.emit('state', this.state());
   }
 
-  // Whether faster-whisper is installed (checked once, without importing it).
+  // Loads the shipped model now and keeps it, or lets it go after IDLE_MS again. Python is never preloaded.
+  setKeepWarm(on) {
+    on = !!on && !!this.bundled;
+    if (on === this.keepWarm) return;
+    this.keepWarm = on;
+    if (!on) return this.armIdle();
+    this.ensureWorker();
+    this.changed();
+  }
+
+  // Whether faster-whisper is installed (without importing it; checked again while it is missing).
   whisperInstalled() {
-    if (this.installed === null) {
-      const r = spawnSync(this.python, ['-c', "import importlib.util,sys;sys.exit(0 if importlib.util.find_spec('faster_whisper') else 1)"], { timeout: 5000 });
-      this.installed = r.status === 0;
-    }
-    return this.installed;
+    this.python = this.python || findPython(['faster_whisper']);
+    return this.python !== null;
   }
 
   // The PulseAudio/PipeWire source to record from: the default one, unless it is muted; then the
@@ -83,6 +87,7 @@ class Dictation extends EventEmitter {
   }
 
   recorder() {
+    if (this.audio) return this.audio.recorder(RATE);
     if (commandExists('parecord')) {
       const source = this.pickSource();
       const args = ['--raw', `--rate=${RATE}`, '--channels=1', '--format=s16le'];
@@ -99,8 +104,7 @@ class Dictation extends EventEmitter {
   start() {
     if (this.rec) return this.state();
     this.error = null;
-    this.installed = this.installed || null; // checked again if it was missing: it may have been installed meanwhile
-    if (!this.whisperInstalled()) {
+    if (!this.bundled && !this.whisperInstalled()) {
       this.error = 'faster-whisper kurulu değil (pip install faster-whisper)';
       this.changed();
       return this.state();
@@ -175,15 +179,12 @@ class Dictation extends EventEmitter {
     rec.voiced = false;
     rec.quiet = 0;
     if (!voiced || pcm.length < RATE * 2 * 0.3) return rec.chain;
-    const file = path.join(os.tmpdir(), `quorum-dictation-${process.pid}-${Date.now()}-${this.nextId}.raw`);
-    fs.writeFileSync(file, pcm);
     this.transcribing++;
     this.changed();
-    const job = this.transcribe(file);
+    const job = this.transcribe(pcm);
     rec.chain = rec.chain.then(async () => {
       const res = await job;
       this.transcribing--;
-      fs.rm(file, { force: true }, () => {});
       this.changed();
       if (res.error) {
         rec.lastError = res.error;
@@ -238,19 +239,59 @@ class Dictation extends EventEmitter {
     return this.state();
   }
 
-  transcribe(file) {
+  // Resolves to { text } or { error }.
+  async transcribe(pcm) {
     const w = this.ensureWorker();
-    if (!w) return Promise.resolve({ error: this.error || 'Whisper başlatılamadı' });
+    if (w.server) {
+      try {
+        return { text: await w.server.transcribe(pcm, RATE) };
+      } catch (e) {
+        return { error: e.message };
+      }
+    }
     const id = this.nextId++;
-    return new Promise((resolve) => {
+    const file = path.join(os.tmpdir(), `tsunami-dictation-${process.pid}-${Date.now()}-${id}.raw`);
+    fs.writeFileSync(file, pcm);
+    const res = await new Promise((resolve) => {
       this.pending.set(id, { resolve });
       w.proc.stdin.write(JSON.stringify({ id, path: file }) + '\n');
     });
+    fs.rm(file, { force: true }, () => {});
+    return res;
   }
 
   ensureWorker() {
     if (this.worker) return this.worker;
-    const proc = spawn(this.python, [WORKER, this.model, this.language], { stdio: ['pipe', 'pipe', 'pipe'] });
+    return this.bundled ? this.startServer() : this.startPython();
+  }
+
+  startServer() {
+    const w = { server: null, ready: false };
+    this.worker = w;
+    w.server = new WhisperServer(this.bundled, {
+      language: this.language,
+      onExit: () => {
+        if (this.worker !== w) return;
+        this.worker = null; // the next recording starts it again
+        this.changed();
+      },
+    });
+    w.server.ready.then(
+      () => {
+        w.ready = true;
+        this.changed();
+      },
+      () => {
+        if (this.worker !== w) return;
+        this.worker = null;
+        this.changed();
+      },
+    );
+    return w;
+  }
+
+  startPython() {
+    const proc = spawn(this.python, [WORKER, this.model, this.language], { stdio: ['pipe', 'pipe', 'pipe'], env: pythonEnv(), windowsHide: true });
     const w = { proc, buf: '', ready: false };
     this.worker = w;
     let stderr = '';
@@ -294,6 +335,7 @@ class Dictation extends EventEmitter {
 
   armIdle() {
     clearTimeout(this.idleTimer);
+    if (this.keepWarm) return;
     this.idleTimer = setTimeout(() => !this.rec && !this.transcribing && this.killWorker(), IDLE_MS);
     this.idleTimer.unref?.();
   }
@@ -301,7 +343,7 @@ class Dictation extends EventEmitter {
   killWorker() {
     const w = this.worker;
     this.worker = null;
-    if (w) w.proc.kill();
+    if (w) (w.server || w.proc).kill();
   }
 
   dispose() {

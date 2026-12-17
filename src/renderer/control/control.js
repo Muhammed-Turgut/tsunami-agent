@@ -5,7 +5,7 @@ const PAGE = new URLSearchParams(location.search);
 const SETTINGS_WINDOW = PAGE.get('window') === 'settings';
 if (SETTINGS_WINDOW) {
   document.body.classList.add('settings-window');
-  document.title = 'Quorum: Ayarlar';
+  document.title = 'Tsunami: Ayarlar';
   document.querySelector('.brand span').textContent = 'Ayarlar';
 }
 
@@ -956,7 +956,7 @@ $('resume-scope').addEventListener('change', loadResume);
 $('resume-text').addEventListener('input', () => showResumeInfo(null));
 $('resume-cancel').addEventListener('click', closeResume);
 $('resume-export').addEventListener('click', async () => {
-  const file = await api.historyExport($('resume-text').value, `quorum-${fmtDate(histSessionInfo?.startedAt || Date.now())}`);
+  const file = await api.historyExport($('resume-text').value, `tsunami-${fmtDate(histSessionInfo?.startedAt || Date.now())}`);
   if (file) statusEl.textContent = `Kaydedildi: ${file}`;
 });
 $('resume-send').addEventListener('click', async () => {
@@ -1013,6 +1013,7 @@ function showSettings(s) {
   $('set-screenshot-web').checked = s.screenshotWeb;
   $('set-screenshot-web').disabled = !s.screenshots;
   if (typeof s.voiceEnabled === 'boolean') renderVoice({ enabled: s.voiceEnabled });
+  $('set-dictation-preload').checked = s.dictationPreload;
   if (s.voiceEngine) $('set-voice-engine').value = s.voiceEngine;
   if (s.voiceEngine && voiceOpts && s.voiceEngine !== voiceOpts.engineChoice) {
     voiceOpts.engineChoice = s.voiceEngine;
@@ -1206,6 +1207,7 @@ bind('set-send-key', 'change', (e) => ({ sendKey: e.value }));
 bind('set-history', 'change', (e) => ({ history: e.checked }));
 bind('set-screenshots', 'change', (e) => ({ screenshots: e.checked }));
 bind('set-screenshot-web', 'change', (e) => ({ screenshotWeb: e.checked }));
+bind('set-dictation-preload', 'change', (e) => ({ dictationPreload: e.checked }));
 bind('set-voice-engine', 'change', (e) => ({ voiceEngine: e.value }));
 $('set-open-folder').addEventListener('click', () => api.openDataFolder());
 
@@ -1342,7 +1344,7 @@ function renderRecent() {
   listEl.replaceChildren(
     ...recentFiles.map((p) => {
       const name = baseName(p);
-      const dir = p.slice(0, p.length - name.length - 1).replace(/^\/home\/[^/]+/, '~');
+      const dir = p.slice(0, p.length - name.length - 1).replace(/^(\/home\/[^/]+|[A-Z]:\\Users\\[^\\]+)/i, '~');
       const li = el('li', `click ${open.has(p) ? 'open' : ''}`);
       li.title = open.has(p) ? `${p}\nAçık` : p;
       const nameWrap = el('span', 'name');
@@ -1991,7 +1993,7 @@ function renderVoice(patch) {
         : voiceState.engineChoice === 'supertonic' && voiceState.engine !== 'supertonic'
           ? `Supertonic kurulu değil, ${voiceState.engine || 'hiçbir motor'} kullanılıyor (pip install supertonic)`
           : voiceState.engine
-          ? `Aktif yerel motor: ${voiceState.engine}`
+          ? `Aktif yerel motor: ${voiceState.engine === 'system' ? 'işletim sistemi sesi' : voiceState.engine}`
           : 'Ajan mesajlarını yerel TTS (Piper / eSpeak) ile sırayla seslendirir';
   }
   const pill = $('voice-speaking');
@@ -2089,7 +2091,7 @@ function voiceRow(client, names) {
     sel.addEventListener('change', () => saveVoice(client, name, engine === 'supertonic' ? { st: sel.value } : { piper: sel.value }));
     ctl.append(el('span', null, 'Ses'), sel);
   } else {
-    ctl.append(el('span', null, 'Ses'), el('small', 'muted', engine === 'espeak' ? 'eSpeak: yalnız perde değişir' : 'TTS motoru yok'));
+    ctl.append(el('span', null, 'Ses'), el('small', 'muted', engine === 'espeak' ? 'eSpeak: yalnız perde değişir' : engine === 'system' ? 'Sistem sesi: perde ve hız değişir' : 'TTS motoru yok'));
   }
   for (const [key, label] of [['pitch', 'Perde'], ['speed', 'Hız']]) {
     const r = el('input');
@@ -2208,7 +2210,7 @@ function renderActivity() {
         const li = el('li');
         li.title = `${f.path}\n${info.name || s.client} ${ACT_LABEL[f.action]} · tıkla: aç (ajanlarla paylaşılır)`;
         const name = el('span', 'fname', baseName(f.path));
-        const dir = s.project && f.path.startsWith(s.project + '/') ? f.path.slice(s.project.length + 1).split('/').slice(0, -1).join('/') : '';
+        const dir = s.project && /^[\\/]/.test(f.path.slice(s.project.length)) && f.path.startsWith(s.project) ? f.path.slice(s.project.length + 1).split(/[\\/]/).slice(0, -1).join('/') : '';
         if (dir) name.append(el('span', 'fdir', `  ${dir}`));
         li.append(el('span', `act-tag ${f.action}`, ACT_LABEL[f.action]), name, el('span', 'ago', agoText(f.ts)));
         li.addEventListener('click', async () => {

@@ -9,6 +9,8 @@ const { Memory } = require('./memory');
 const { Settings } = require('./settings');
 const { startMcpServer, DEFAULT_PORT } = require('./mcp-server');
 const discover = require('./discover');
+const { WIN } = require('./platform');
+const { AudioBridge } = require('./audio-bridge');
 const setup = require('./setup');
 const { Usage } = require('./usage');
 const { Workspace } = require('./workspace');
@@ -18,8 +20,21 @@ const { Dictation } = require('./dictation');
 const { Activity } = require('./activity');
 
 // GNOME on Wayland restricts always-on-top and click-through windows, so run through XWayland.
-app.commandLine.appendSwitch('ozone-platform', 'x11');
-app.commandLine.appendSwitch('enable-transparent-visuals');
+// Electron picks the display backend before this file runs, so a start without the switch (a double-clicked
+// AppImage) is restarted once with it. The npm scripts and the installed menu entry already pass it.
+// process.argv is checked because Electron adds the switch to app.commandLine by itself.
+if (process.platform === 'linux' && process.env.DISPLAY && !process.argv.some((a) => a.startsWith('--ozone-platform='))) {
+  // Not app.relaunch(): its helper lives inside the AppImage mount, which is gone once this process exits.
+  const args = [...process.argv.slice(1), '--ozone-platform=x11'];
+  require('child_process').spawn(process.env.APPIMAGE || process.execPath, args, { detached: true, stdio: 'ignore' }).unref();
+  app.exit(0);
+}
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('ozone-platform', 'x11');
+  app.commandLine.appendSwitch('enable-transparent-visuals');
+}
+// Same id as build.appId in package.json, so the taskbar groups the window with the installed shortcut.
+if (WIN) app.setAppUserModelId('io.github.muhammedturgut.tsunami');
 
 // Drop the Electron/app tokens from the user agent: some sign-in pages refuse embedded browsers.
 app.userAgentFallback = app.userAgentFallback.replace(/ (Electron|agent-room)\/\S+/g, '');
@@ -41,11 +56,14 @@ let usage = null; // same
 let attachments = null; // same
 const workspace = new Workspace(); // files the human shares with the agents
 const activity = new Activity(); // files the agents are reading / editing, from their transcripts
-const voice = new Voice(); // reads agent messages aloud (off until the user turns it on)
-const dictation = new Dictation(); // turns the user's speech into composer text
+const audio = WIN ? new AudioBridge() : null; // Windows has no parecord / paplay
+const voice = new Voice({ audio }); // reads agent messages aloud (off until the user turns it on)
+const dictation = new Dictation({ audio }); // turns the user's speech into composer text
+let preloadDictation = false; // true once the startup is over: the speech model is loaded after the window is up
 let centerCovered = false;
 const PORT = Number(process.env.AGENT_ROOM_PORT) || DEFAULT_PORT;
 const APP_ICON = path.join(__dirname, '../renderer/control/quorum.png'); // taskbar / window switcher
+const DICTATION_PRELOAD_MS = 5_000; // after the splash (3 s), so loading the model does not slow the startup
 const SPLASH_MAX_MS = 8_000; // the splash closes itself after 3 s (splash.js)
 let splash = null; // startup logo window, null once it closed
 let quitting = false;
@@ -60,6 +78,7 @@ const OPACITY_STEP = 0.05;
 
 // BrowserWindow.setOpacity() does nothing on Linux, so opacity is done in the pages:
 // the control page fades itself (the window is transparent) and every site view gets CSS.
+// On Windows it works, and the window is not transparent (see createControl), so the window itself fades.
 function setOpacity(value) {
   return applySettings({ opacity: value }).opacity;
 }
@@ -67,22 +86,24 @@ function setOpacity(value) {
 // Saves a change and applies it everywhere: site views, memory, and the control page.
 function applySettings(patch = {}) {
   const s = settings.set(patch);
-  web.setOpacity(s.opacity);
+  if (!WIN) web.setOpacity(s.opacity);
   web.setFrame(s.frameWidth);
   memory.enabled = s.history;
+  if (preloadDictation) dictation.setKeepWarm(s.dictationPreload);
   voice.setOverrides(s.voices);
   if (s.voiceEngine !== voice.engine) voice.setEngine(s.voiceEngine); // before enabling, so the right worker starts
   if (s.voiceEnabled !== voice.enabled) voice.setEnabled(s.voiceEnabled);
   if (control && !control.isDestroyed()) {
     control.webContents.send('settings:changed', s);
-    control.webContents.send('opacity:changed', s.opacity);
+    if (WIN) control.setOpacity(s.opacity);
+    else control.webContents.send('opacity:changed', s.opacity);
   }
   toSettingsWin('settings:changed', s);
   pushFrame();
   return s;
 }
 
-// Every file opened in Quorum goes to the top of "Son açılanlar" in the side panel.
+// Every file opened in Tsunami goes to the top of "Son açılanlar" in the side panel.
 function rememberRecent(file) {
   const list = settings.get().recentFiles.filter((p) => p !== file);
   applySettings({ recentFiles: [file, ...list] });
@@ -142,7 +163,7 @@ async function screenshot() {
     shots.push({ label, data: img.toJPEG(80).toString('base64') });
   };
   if (control && !control.isDestroyed() && control.isVisible()) {
-    await take(control.webContents, `Quorum window, ${mode === 'mcp' ? 'MCP room' : 'web'} mode${centerCovered ? ' (history/settings open)' : ''}`);
+    await take(control.webContents, `Tsunami window, ${mode === 'mcp' ? 'MCP room' : 'web'} mode${centerCovered ? ' (history/settings open)' : ''}`);
   }
   const view = screenshotWeb && mode === 'web' && !centerCovered && web?.activeId && web.views.get(web.activeId);
   if (view) await take(view.webContents, `Open web tab: ${web.activeId} (shown in the center of the window)`);
@@ -228,7 +249,7 @@ function openSettingsWindow(focus = '') {
     height: 860,
     minWidth: 480,
     minHeight: 420,
-    title: 'Quorum: Ayarlar',
+    title: 'Tsunami: Ayarlar',
     icon: APP_ICON,
     frame: false, // same top bar and window buttons as the main window (control.css #top)
     backgroundColor: '#111214',
@@ -255,7 +276,7 @@ function openSplash() {
     // Same size and place as the main window (createControl), which then takes over without a jump.
     width: 1400,
     height: 900,
-    title: 'Quorum',
+    title: 'Tsunami',
     icon: APP_ICON,
     frame: false,
     backgroundColor: '#111214',
@@ -285,13 +306,14 @@ function createControl() {
     show: false, // openSplash() shows it
     width: 1400,
     height: 900,
-    title: 'agent-room',
+    title: 'Tsunami',
     icon: APP_ICON,
     // No OS title bar; the top bar in control.css is the drag area and holds the window buttons.
     frame: false,
     // Transparent so the bars can be see-through; the site views stay opaque.
-    transparent: true,
-    backgroundColor: '#00000000',
+    // Not on Windows: a transparent window there cannot be resized, snapped or restored from maximized.
+    transparent: !WIN,
+    backgroundColor: WIN ? '#111214' : '#00000000',
     webPreferences: { preload: path.join(__dirname, '../preload/control.js') },
   });
   // No File/Edit/View/Window/Help bar.
@@ -441,7 +463,7 @@ function registerIpc() {
   ipcMain.handle('history:export', async (_e, markdown, name) => {
     const res = await dialog.showSaveDialog(control, {
       title: 'Sohbeti Markdown olarak kaydet',
-      defaultPath: path.join(app.getPath('documents'), `${String(name || 'quorum-sohbet').replace(/[^\p{L}\p{N}_.-]+/gu, '-').slice(0, 60)}.md`),
+      defaultPath: path.join(app.getPath('documents'), `${String(name || 'tsunami-sohbet').replace(/[^\p{L}\p{N}_.-]+/gu, '-').slice(0, 60)}.md`),
       filters: [{ name: 'Markdown', extensions: ['md'] }],
     });
     if (res.canceled || !res.filePath) return null;
@@ -501,7 +523,7 @@ function registerIpc() {
       defaultId: 1,
       cancelId: 1,
       title: `${setup.TARGETS[client].name} bağlantısı`,
-      message: `${setup.TARGETS[client].name} agent-room'a bağlansın mı?`,
+      message: `${setup.TARGETS[client].name} Tsunami'ye bağlansın mı?`,
       detail: plan,
     });
     if (response !== 0) return { ok: false, message: 'vazgeçildi' };
@@ -543,7 +565,10 @@ app.whenReady().then(async () => {
   setInterval(pushRoom, 10_000).unref(); // Claude Code transcripts grow without room events
   room.on('message', recordRoomMessage);
   room.on('message', (msg) => voice.enqueue(msg));
-  dictation.on('state', (st) => control && !control.isDestroyed() && control.webContents.send('dictation:state', st));
+  dictation.on('state', (st) => {
+    if (!st.recording && voice.held) voice.hold(false); // the recorder died (no microphone permission, unplugged)
+    if (control && !control.isDestroyed()) control.webContents.send('dictation:state', st);
+  });
   dictation.on('text', (t) => control && !control.isDestroyed() && control.webContents.send('dictation:text', t));
   dictation.on('timeout', () => control && !control.isDestroyed() && control.webContents.send('dictation:timeout'));
   voice.on('state', (st) => {
@@ -572,16 +597,21 @@ app.whenReady().then(async () => {
       mcpError = e.code === 'EADDRINUSE' ? `Port ${PORT} kullanımda (AGENT_ROOM_PORT ile değiştir)` : e.message;
       pushRoom();
     });
-  const rescan = () => {
-    running = discover.scan();
+  const rescan = async () => {
+    running = await discover.scan();
     pushRoom();
+    setTimeout(rescan, WIN ? 15_000 : 5000); // on Windows every scan starts a PowerShell
   };
   rescan();
-  setInterval(rescan, 5000);
+  setTimeout(() => {
+    preloadDictation = true;
+    dictation.setKeepWarm(settings.get().dictationPreload);
+  }, DICTATION_PRELOAD_MS);
   if (DEMO) state.startDemo(5000);
 
   const shortcuts = {
-    'Control+Alt+Q': () => app.quit(),
+    // On Windows Ctrl+Alt is AltGr, and AltGr+Q types @ on a Turkish keyboard.
+    [WIN ? 'Control+Alt+Shift+Q' : 'Control+Alt+Q']: () => app.quit(),
     'Control+Alt+Up': () => setOpacity(settings.get().opacity + OPACITY_STEP),
     'Control+Alt+Down': () => setOpacity(settings.get().opacity - OPACITY_STEP),
   };

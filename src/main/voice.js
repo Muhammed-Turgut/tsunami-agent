@@ -1,12 +1,13 @@
 // Reads agent messages aloud with Piper or Supertonic, fully on this machine. Pure Node (no Electron).
 // One warm TTS process (piper-worker.py / supertonic-worker.py) keeps the model loaded; each message is split into
 // sentences that are all sent to it at once, so later sentences are made while earlier ones play.
-// Messages play one after another through paplay (or aplay), never on top of each other.
+// Messages play one after another through paplay (or aplay; on Windows the audio bridge), never on top of each other.
 const { EventEmitter } = require('events');
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { WIN, commandExists, findPython, pythonEnv } = require('./platform');
 const { toSpeech, splitSentences } = require('./speech-filter');
 
 const VOICES_DIR = path.join(os.homedir(), '.local/share/piper-voices');
@@ -25,23 +26,14 @@ function findModel() {
   const found = files.map((f) => path.join(VOICES_DIR, f)).find(complete);
   return found || DEFAULT_MODEL;
 }
-const WORKER = path.join(__dirname, 'piper-worker.py');
-const ST_WORKER = path.join(__dirname, 'supertonic-worker.py');
+// Python cannot read inside app.asar; the packaged app keeps the workers next to it (asarUnpack in package.json).
+const UNPACKED = __dirname.replace('app.asar', 'app.asar.unpacked');
+const WORKER = path.join(UNPACKED, 'piper-worker.py');
+const ST_WORKER = path.join(UNPACKED, 'supertonic-worker.py');
 const ST_RATE = 44100; // Supertonic-3 output rate
 const ENGINES = ['piper', 'supertonic'];
 const MAX_QUEUE = 20; // older messages are dropped past this, so the voice never lags far behind
 const DEFAULT_ORDER = ['claude-code', 'antigravity', 'copilot-cli', 'gemini-cli', 'codex', 'cursor'];
-
-function commandExists(cmd) {
-  return (process.env.PATH || '').split(path.delimiter).some((dir) => {
-    try {
-      fs.accessSync(path.join(dir, cmd), fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
 
 // How each agent app sounds. voice: Piper voice name (tr_TR-<voice>-medium); pitch: >1 higher, done by
 // playing faster and making the speech slower by the same factor, so the tempo stays; speed: tempo.
@@ -73,12 +65,14 @@ function piperVoices() {
 }
 
 class Voice extends EventEmitter {
-  constructor({ model = null, python = 'python3', engine = 'piper' } = {}) {
+  // audio: an AudioBridge, used where the Linux audio tools do not exist (Windows).
+  constructor({ model = null, engine = 'piper', audio = null } = {}) {
     super();
+    this.audio = audio;
     this.fixedModel = model; // null: findModel() each time
-    this.python = python;
     this.engine = ENGINES.includes(engine) ? engine : 'piper'; // the engine the user picked
-    this.stInstalled = null; // null: not checked yet
+    this.stPython = undefined; // the Python that has supertonic, null if none has; undefined: not checked yet
+    this.piperPython = WIN ? undefined : 'python3'; // same for piper; on Linux a missing package shows when the worker stops
     this.enabled = false;
     this.queue = []; // [{ name, client, sentences }]
     this.current = null; // { name, client, ids: [...], player }
@@ -123,19 +117,27 @@ class Voice extends EventEmitter {
 
   // Whether the supertonic Python package is installed (checked once, without importing it).
   supertonicInstalled() {
-    if (this.stInstalled === null) {
-      const r = spawnSync(this.python, ['-c', "import importlib.util,sys;sys.exit(0 if importlib.util.find_spec('supertonic') else 1)"], { timeout: 5000 });
-      this.stInstalled = r.status === 0;
-    }
-    return this.stInstalled;
+    if (this.stPython === undefined) this.stPython = findPython(['supertonic']);
+    return this.stPython !== null;
   }
 
-  // The engine that really speaks: the picked one if it can run, else Piper, else espeak-ng.
+  piperInstalled() {
+    if (this.piperPython === undefined) this.piperPython = findPython(['piper_tts', 'piper']);
+    return this.piperPython !== null;
+  }
+
+  // What speaks without any TTS package: espeak-ng, else the voices of the operating system.
+  fallbackEngine() {
+    if (commandExists('espeak-ng')) return 'espeak';
+    return this.audio ? 'system' : null;
+  }
+
+  // The engine that really speaks: the picked one if it can run, else Piper, else the fallback.
   activeEngine() {
-    if (!this.hasPlayer()) return commandExists('espeak-ng') ? 'espeak' : null;
+    if (!this.hasPlayer()) return this.fallbackEngine();
     if (this.engine === 'supertonic' && this.supertonicInstalled()) return 'supertonic';
-    if (complete(this.model)) return 'piper';
-    return commandExists('espeak-ng') ? 'espeak' : null;
+    if (complete(this.model) && this.piperInstalled()) return 'piper';
+    return this.fallbackEngine();
   }
 
   state() {
@@ -174,7 +176,8 @@ class Voice extends EventEmitter {
   setEngine(engine) {
     if (!ENGINES.includes(engine) || engine === this.engine) return this.state();
     this.engine = engine;
-    this.stInstalled = null; // checked again: the package may have been installed meanwhile
+    this.stPython = undefined; // checked again: the package may have been installed meanwhile
+    if (WIN) this.piperPython = undefined;
     this.error = null;
     this.skip();
     this.killWorkers();
@@ -284,7 +287,7 @@ class Voice extends EventEmitter {
     return this.state();
   }
 
-  // Starts the warm TTS process for this profile; null if it cannot run (espeak-ng is used then).
+  // Starts the warm TTS process for this profile; null if it cannot run (the fallback is used then).
   ensureWorker(prof) {
     const have = this.workers.get(prof.key);
     if (have) return have;
@@ -296,7 +299,7 @@ class Voice extends EventEmitter {
       sampleRate = ST_RATE;
     } else {
       const model = prof.model;
-      if (!complete(model)) return null;
+      if (!complete(model) || !this.piperInstalled()) return null;
       sampleRate = 22050;
       try {
         sampleRate = JSON.parse(fs.readFileSync(`${model}.json`, 'utf8')).audio?.sample_rate || 22050;
@@ -305,7 +308,8 @@ class Voice extends EventEmitter {
     }
     const label = prof.engine === 'supertonic' ? 'Supertonic' : 'Piper';
     const key = prof.key;
-    const proc = spawn(this.python, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const python = prof.engine === 'supertonic' ? this.stPython : this.piperPython;
+    const proc = spawn(python, args, { stdio: ['pipe', 'pipe', 'pipe'], env: pythonEnv(), windowsHide: true });
     const w = { proc, buf: Buffer.alloc(0), sampleRate, engine: prof.engine };
     this.workers.set(key, w);
     proc.stdout.on('data', (d) => this.onWorkerData(w, d));
@@ -366,10 +370,11 @@ class Voice extends EventEmitter {
   // ---- playback ----
 
   hasPlayer() {
-    return commandExists('paplay') || commandExists('aplay');
+    return !!this.audio || commandExists('paplay') || commandExists('aplay');
   }
 
   player(sampleRate) {
+    if (this.audio) return this.audio.player(sampleRate);
     const rate = String(Math.round(sampleRate));
     if (commandExists('paplay')) return spawn('paplay', ['--raw', `--rate=${rate}`, '--channels=1', '--format=s16le'], { stdio: ['pipe', 'ignore', 'ignore'] });
     return spawn('aplay', ['-q', '-t', 'raw', '-f', 'S16_LE', '-c', '1', '-r', rate], { stdio: ['pipe', 'ignore', 'ignore'] });
@@ -387,7 +392,7 @@ class Voice extends EventEmitter {
     const { name, client } = item;
     const w = this.hasPlayer() ? this.ensureWorker(prof) : null;
     if (!w) {
-      if (commandExists('espeak-ng')) return this.pumpEspeak(item, parts, prof.pitch);
+      if (this.fallbackEngine()) return this.speakFallback(item, parts, prof);
       return this.fail(`Ses modeli bulunamadı: ${prof.model}`);
     }
     // Played pitch× faster (higher), so speech is made pitch× slower to keep the tempo.
@@ -431,16 +436,21 @@ class Voice extends EventEmitter {
     this.changed();
   }
 
-  // Fallback while the Piper model is missing: espeak-ng speaks the whole message itself.
-  pumpEspeak(item, parts, pitch = 1) {
+  // Fallback without a TTS package or model: espeak-ng or the system voice speaks the whole message itself.
+  speakFallback(item, parts, { pitch = 1, speed = 1 }) {
     const { name, client } = item;
-    const p = String(Math.round(Math.min(99, Math.max(0, 50 * pitch))));
-    const player = spawn('espeak-ng', ['-v', 'tr', '-s', '165', '-p', p, '--stdin'], { stdio: ['pipe', 'ignore', 'ignore'] });
-    player.stdin.on('error', () => {});
-    player.on('error', (e) => this.fail(`espeak-ng çalışmadı: ${e.message}`));
+    const text = parts.join(' ');
+    const espeak = this.fallbackEngine() === 'espeak';
+    let player;
+    if (espeak) {
+      const p = String(Math.round(Math.min(99, Math.max(0, 50 * pitch))));
+      player = spawn('espeak-ng', ['-v', 'tr', '-s', '165', '-p', p, '--stdin'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+      player.stdin.on('error', () => {});
+    } else player = this.audio.speaker(text, { pitch, rate: speed });
+    player.on('error', (e) => this.fail(`${espeak ? 'espeak-ng' : 'Sistem sesi'} çalışmadı: ${e.message}`));
     const cur = { name, client, ids: [], player, item, preview: !!item.preview };
     this.current = cur;
-    player.stdin.end(parts.join(' '));
+    if (espeak) player.stdin.end(text);
     player.on('close', () => {
       if (this.current !== cur) return;
       this.current = null;

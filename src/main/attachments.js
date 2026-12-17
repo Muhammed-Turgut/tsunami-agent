@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { randomUUID } = require('crypto');
+const { pythonEnv } = require('./platform');
 
 const MAX_BYTES = 20 * 1024 * 1024;
 const MAX_TEXT = 200_000; // characters handed to an agent at once
@@ -40,7 +41,7 @@ const safeName = (n) => path.basename(String(n || 'dosya')).replace(/[^\p{L}\p{N
 
 function run(cmd, args) {
   return new Promise((resolve, reject) =>
-    execFile(cmd, args, { maxBuffer: 64 * 1024 * 1024, timeout: 60_000 }, (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message).trim().slice(0, 300))) : resolve(stdout))),
+    execFile(cmd, args, { maxBuffer: 64 * 1024 * 1024, timeout: 60_000, env: pythonEnv(), windowsHide: true }, (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message).trim().slice(0, 300))) : resolve(stdout))),
   );
 }
 

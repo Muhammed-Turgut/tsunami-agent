@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const { WIN, findCommand } = require('./platform');
 
 const SERVER_NAME = 'agent-room';
 const CLAUDE_SETTINGS = path.join(os.homedir(), '.claude', 'settings.json');
@@ -28,7 +29,9 @@ const TARGETS = {
       `böylece agent-room araçları izin sormadan çalışır (eski dosya .bak olarak saklanır).`,
     install: (url) =>
       new Promise((resolve, reject) => {
-        execFile('claude', ['mcp', 'add', '--scope', 'user', '--transport', 'http', SERVER_NAME, url], (err, stdout, stderr) => {
+        if (WIN && !findCommand('claude')) return reject(new Error('claude komutu bulunamadı: Claude Code kurulu ve PATH içinde olmalı'));
+        // npm installs claude.cmd on Windows, which only a shell can start. No argument holds user text.
+        execFile('claude', ['mcp', 'add', '--scope', 'user', '--transport', 'http', SERVER_NAME, url], { shell: WIN, windowsHide: true }, (err, stdout, stderr) => {
           if (err && !/already exists/i.test(stderr)) reject(new Error(stderr.trim() || err.message));
           else resolve((stdout || stderr).trim() || 'eklendi');
         });

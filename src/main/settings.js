@@ -11,13 +11,14 @@ const DEFAULTS = {
   history: true, // record messages into the graph memory
   leftPanel: true, // left side open (activity bar + side panel)
   leftView: 'files', // view in the side panel: 'files' | 'activity' | 'history'; '' = side panel closed, bar only
-  recentFiles: [], // files opened in Quorum, newest first (shown under "Son açılanlar")
+  recentFiles: [], // files opened in Tsunami, newest first (shown under "Son açılanlar")
   rightPanel: true, // agents panel open
   leftWidth: 264, // px, history panel (dragged at its edge)
   rightWidth: 280, // px, agents panel
   stageWidth: 0, // px, voice stage beside the chat; 0: automatic
   screenshots: true, // agents may take a picture of the app window (room_screenshot)
   screenshotWeb: false, // ...and of the open web tab (it shows your own chats there)
+  dictationPreload: true, // load the shipped speech-to-text model when the app starts (dictation.js)
   voiceEnabled: false, // read agent messages aloud with local Piper TTS (voice.js)
   voiceEngine: 'piper', // 'piper' | 'supertonic' (falls back to Piper while Supertonic is not installed)
   voices: {}, // voice per agent app: { client: { st: 'M1'..'F5', piper: 'dfki', pitch, speed } }
@@ -32,7 +33,7 @@ function cleanRecent(v) {
   if (!Array.isArray(v)) return [];
   const out = [];
   for (const p of v) {
-    if (typeof p === 'string' && p.startsWith('/') && p.length < 4096 && !out.includes(p)) out.push(p);
+    if (typeof p === 'string' && path.isAbsolute(p) && p.length < 4096 && !out.includes(p)) out.push(p);
     if (out.length >= MAX_RECENT) break;
   }
   return out;
@@ -57,6 +58,7 @@ function clean(v) {
     stageWidth: Number(v.stageWidth) > 0 ? Math.round(num(v.stageWidth, 220, 1600, 0)) : 0,
     screenshots: v.screenshots !== false,
     screenshotWeb: v.screenshotWeb === true,
+    dictationPreload: v.dictationPreload !== false,
     voiceEnabled: v.voiceEnabled === true,
     voiceEngine: v.voiceEngine === 'supertonic' ? 'supertonic' : 'piper',
     voices: cleanVoices(v.voices),
