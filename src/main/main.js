@@ -45,6 +45,10 @@ const voice = new Voice(); // reads agent messages aloud (off until the user tur
 const dictation = new Dictation(); // turns the user's speech into composer text
 let centerCovered = false;
 const PORT = Number(process.env.AGENT_ROOM_PORT) || DEFAULT_PORT;
+const APP_ICON = path.join(__dirname, '../renderer/control/quorum.png'); // taskbar / window switcher
+const SPLASH_MAX_MS = 20_000; // the video is 10 s
+let splash = null; // startup video window, null once it closed
+let quitting = false;
 let mcpUrl = null;
 let mcpError = null;
 let running = [];
@@ -225,6 +229,7 @@ function openSettingsWindow(focus = '') {
     minWidth: 480,
     minHeight: 420,
     title: 'Quorum: Ayarlar',
+    icon: APP_ICON,
     frame: false, // same top bar and window buttons as the main window (control.css #top)
     backgroundColor: '#111214',
     webPreferences: { preload: path.join(__dirname, '../preload/control.js') },
@@ -241,11 +246,42 @@ function openSettingsWindow(focus = '') {
   if (control && !control.isDestroyed()) control.webContents.send('settings:window', true);
 }
 
+// The startup video. The main window loads hidden behind it and is shown when the splash closes
+// (video over, skipped, or failed).
+function openSplash() {
+  splash = new BrowserWindow({
+    // Covers the whole screen; if the desktop refuses full screen, it is still as big as the main window.
+    width: 1400,
+    height: 900,
+    center: true,
+    fullscreen: true,
+    title: 'Quorum',
+    icon: APP_ICON,
+    frame: false,
+    backgroundColor: '#0b3a66',
+    webPreferences: { backgroundThrottling: false },
+  });
+  splash.removeMenu();
+  splash.loadFile(path.join(__dirname, '../renderer/splash/index.html'));
+  // Never leave the user stuck behind a video that does not play.
+  const guard = setTimeout(() => splash && splash.destroy(), SPLASH_MAX_MS);
+  splash.webContents.on('render-process-gone', () => splash && splash.destroy());
+  splash.on('closed', () => {
+    clearTimeout(guard);
+    splash = null;
+    if (quitting || !control || control.isDestroyed()) return;
+    control.show();
+    control.focus();
+  });
+}
+
 function createControl() {
   const win = new BrowserWindow({
+    show: false, // openSplash() shows it
     width: 1400,
     height: 900,
     title: 'agent-room',
+    icon: APP_ICON,
     // No OS title bar; the top bar in control.css is the drag area and holds the window buttons.
     frame: false,
     // Transparent so the bars can be see-through; the site views stay opaque.
@@ -478,6 +514,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    if (splash) return splash.focus();
     if (!control) return;
     if (control.isMinimized()) control.restore();
     control.focus();
@@ -508,6 +545,7 @@ app.whenReady().then(() => {
     if (control && !control.isDestroyed()) control.webContents.send('voice:state', st);
     toSettingsWin('voice:state', st);
   });
+  openSplash();
   control = createControl();
   web = new WebMode(control);
   registerIpc();
@@ -544,6 +582,7 @@ app.whenReady().then(() => {
   }
 });
 
+app.on('before-quit', () => (quitting = true));
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   voice.dispose();
