@@ -747,9 +747,26 @@ function renderFeed() {
             readers,
           });
         })
-      : [el('div', 'empty-state', 'Oda boş. Sağ panelden bir ajanı bağla.')]),
+      : [emptyRoom()]),
   );
   if (atBottom) feed.scrollTop = feed.scrollHeight;
+}
+
+// Empty room: sleeping agents around a table, then the hint.
+function emptyRoom() {
+  const box = el('div', 'empty-state empty-room');
+  const img = el('img');
+  img.src = 'img/empty-room.png';
+  img.alt = '';
+  img.draggable = false;
+  const names = SETUP_CLIENTS.map((c) => KNOWN[c]?.name || c);
+  const list = `${names.slice(0, -1).join(', ')} ve ${names[names.length - 1]}`;
+  box.append(
+    img,
+    el('div', 'empty-room-title', 'Oda şu an boş'),
+    el('div', 'empty-room-hint', `${list} bu odaya katılabilir. Sağ paneldeki Bağlan bölümünde ajanın yanındaki Kur'a bir kez bas, sonra Davet'e basıp panoya kopyalanan metni o ajanın sohbetine yapıştır.`),
+  );
+  return box;
 }
 
 function renderRoom(view) {

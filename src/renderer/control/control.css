@@ -369,6 +369,11 @@ body.covered #content { bottom: 0; }
 .chip.read, .chip.replied { color: var(--ok-bright); border-color: var(--ok-line); }
 .chip.late { color: var(--danger); border-color: var(--danger-line); }
 .empty-state { margin: auto; text-align: center; color: var(--faint); font-size: 13px; }
+.empty-room { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.empty-room img { width: min(320px, 70%); height: auto; user-select: none; pointer-events: none; }
+.empty-room-title { font-size: 15px; font-weight: 600; color: var(--text); }
+.empty-room-hint { max-width: 420px; margin-top: -6px; line-height: 1.5; }
+html:not([data-theme='light']) .empty-room img { opacity: 0.55; filter: brightness(0.85); }
 
 /* ---- Composer ---- */
 #bottom {
