@@ -12,6 +12,41 @@ contextBridge.exposeInMainWorld('agentRoom', {
   getRoom: () => ipcRenderer.invoke('room:get'),
   onRoom: (cb) => ipcRenderer.on('room:update', (_e, view) => cb(view)),
   postRoom: (text, to, attachmentIds) => ipcRenderer.invoke('room:post', text, to, attachmentIds),
+  newChat: () => ipcRenderer.invoke('room:new'),
+  projects: {
+    list: () => ipcRenderer.invoke('project:list'),
+    create: (fields) => ipcRenderer.invoke('project:create', fields),
+    update: (id, patch) => ipcRenderer.invoke('project:update', id, patch),
+    remove: (id) => ipcRenderer.invoke('project:remove', id),
+    select: (id) => ipcRenderer.invoke('project:select', id),
+    pickFolder: (id) => ipcRenderer.invoke('project:pickFolder', id),
+  },
+  board: {
+    state: () => ipcRenderer.invoke('board:state'),
+    add: (fields) => ipcRenderer.invoke('board:add', fields),
+    update: (id, patch, index) => ipcRenderer.invoke('board:update', id, patch, index),
+    comment: (id, text) => ipcRenderer.invoke('board:comment', id, text),
+    remove: (id) => ipcRenderer.invoke('board:remove', id),
+  },
+  plan: {
+    start: (text) => ipcRenderer.invoke('plan:start', text),
+    update: (planId, patch) => ipcRenderer.invoke('plan:update', planId, patch),
+    approve: (planId) => ipcRenderer.invoke('plan:approve', planId),
+    reject: (planId) => ipcRenderer.invoke('plan:reject', planId),
+  },
+  notes: {
+    list: (projectId, filter) => ipcRenderer.invoke('notes:list', projectId, filter),
+    get: (projectId, id) => ipcRenderer.invoke('notes:get', projectId, id),
+    create: (projectId, fields) => ipcRenderer.invoke('notes:create', projectId, fields),
+    update: (projectId, id, patch) => ipcRenderer.invoke('notes:update', projectId, id, patch),
+    score: (projectId, id, fields) => ipcRenderer.invoke('notes:score', projectId, id, fields),
+    remove: (projectId, id) => ipcRenderer.invoke('notes:remove', projectId, id),
+    searchAll: (q, opts) => ipcRenderer.invoke('notes:searchAll', q, opts),
+    captureChat: () => ipcRenderer.invoke('notes:captureChat'),
+    convert: (projectId, id) => ipcRenderer.invoke('notes:convert', projectId, id),
+  },
+  onNotes: (cb) => ipcRenderer.on('notes:update', (_e, s) => cb(s)),
+  onBoard: (cb) => ipcRenderer.on('board:update', (_e, s) => cb(s)),
   // Dropped / pasted File objects: sent as a path when they have one, as bytes otherwise (pasted images).
   attachFiles: async (files) => {
     const items = [];

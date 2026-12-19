@@ -633,6 +633,15 @@ class Memory {
     };
   }
 
+  // Starts a fresh session (the "+" new chat); written lazily like the first one.
+  newSession() {
+    this.session = `session:${randomUUID().slice(0, 8)}`;
+    this.sessionStartedAt = Date.now();
+    this.sessionSaved = false;
+    this.last = null;
+    return this.session;
+  }
+
   // Continues recording new messages into an existing session instead of splitting into a new session node.
   resumeSession(sessionId) {
     if (!sessionId || this.nodes.get(sessionId)?.kind !== 'session') return false;

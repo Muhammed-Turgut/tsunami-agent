@@ -10,14 +10,18 @@ const DEFAULTS = {
   sendKey: 'ctrl-enter', // 'ctrl-enter' | 'enter'
   history: true, // record messages into the graph memory
   leftPanel: true, // left side open (activity bar + side panel)
-  leftView: 'files', // view in the side panel: 'files' | 'activity' | 'history'; '' = side panel closed, bar only
+  leftView: 'files', // view in the side panel: 'files' | 'activity' | 'history' | 'ideas'; '' = side panel closed, bar only
   recentFiles: [], // files opened in Tsunami, newest first (shown under "Son açılanlar")
+  activeProject: '', // active project id (8 hex) under <userData>/projects/
+  boardFolder: '', // legacy (kept only for one-time migration into projects/)
+  boardFolders: [], // legacy (kept only for one-time migration into projects/)
   rightPanel: true, // agents panel open
   leftWidth: 264, // px, history panel (dragged at its edge)
   rightWidth: 280, // px, agents panel
   stageWidth: 0, // px, voice stage beside the chat; 0: automatic
   screenshots: true, // agents may take a picture of the app window (room_screenshot)
   screenshotWeb: false, // ...and of the open web tab (it shows your own chats there)
+  planner: '', // planner agent name for Plan mode (empty: first claude-code, else first agent)
   dictationPreload: true, // load the shipped speech-to-text model when the app starts (dictation.js)
   voiceEnabled: false, // read agent messages aloud with local Piper TTS (voice.js)
   voiceEngine: 'piper', // 'piper' | 'supertonic' (falls back to Piper while Supertonic is not installed)
@@ -25,7 +29,7 @@ const DEFAULTS = {
   limits: {}, // token limit per agent app: { client: { plan, limit, window: '5h' | 'day' | 'week' | 'month' } }
 };
 
-const LEFT_VIEWS = ['files', 'activity', 'history', ''];
+const LEFT_VIEWS = ['files', 'activity', 'history', 'ideas', ''];
 const MAX_RECENT = 20;
 
 // Absolute paths only, no duplicates, newest first.
@@ -42,6 +46,10 @@ function cleanRecent(v) {
 // Keeps every value in range, so a hand-edited file cannot break the app.
 function clean(v) {
   const num = (x, min, max, d) => (Number.isFinite(Number(x)) ? Math.min(max, Math.max(min, Number(x))) : d);
+  const boardFolder = typeof v.boardFolder === 'string' && path.isAbsolute(v.boardFolder) && v.boardFolder.length < 4096 ? v.boardFolder : '';
+  const boardFolders = cleanRecent(v.boardFolders);
+  if (boardFolder && !boardFolders.includes(boardFolder)) boardFolders.unshift(boardFolder);
+  if (boardFolders.length > MAX_RECENT) boardFolders.length = MAX_RECENT;
   return {
     opacity: Math.round(num(v.opacity, 0.6, 1, DEFAULTS.opacity) * 100) / 100,
     frame: v.frame !== false,
@@ -52,12 +60,16 @@ function clean(v) {
     leftPanel: v.leftPanel !== false,
     leftView: LEFT_VIEWS.includes(v.leftView) ? v.leftView : DEFAULTS.leftView,
     recentFiles: cleanRecent(v.recentFiles),
+    activeProject: typeof v.activeProject === 'string' && /^[0-9a-f]{8}$/.test(v.activeProject) ? v.activeProject : '',
+    boardFolder,
+    boardFolders,
     rightPanel: v.rightPanel !== false,
     leftWidth: Math.round(num(v.leftWidth, 180, 560, DEFAULTS.leftWidth)),
     rightWidth: Math.round(num(v.rightWidth, 200, 600, DEFAULTS.rightWidth)),
     stageWidth: Number(v.stageWidth) > 0 ? Math.round(num(v.stageWidth, 220, 1600, 0)) : 0,
     screenshots: v.screenshots !== false,
     screenshotWeb: v.screenshotWeb === true,
+    planner: typeof v.planner === 'string' ? v.planner.trim().slice(0, 80) : '',
     dictationPreload: v.dictationPreload !== false,
     voiceEnabled: v.voiceEnabled === true,
     voiceEngine: v.voiceEngine === 'supertonic' ? 'supertonic' : 'piper',

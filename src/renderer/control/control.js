@@ -77,7 +77,7 @@ const SIZE = {
 };
 const MIN_CENTER = 360; // the chat / site view never gets narrower than this
 const ACT_W = 48; // activity bar at the far left (VS Code style)
-const LEFT_VIEWS = ['files', 'activity', 'history'];
+const LEFT_VIEWS = ['files', 'activity', 'history', 'ideas'];
 let panels = { left: true, right: true, view: 'files' }; // left: bar + side panel shown at all; view: '' = side panel closed
 let lastView = 'files'; // reopened by Ctrl+B
 // Width the whole left side takes: the bar, plus the side panel when a view is open.
@@ -193,7 +193,7 @@ $('toggle-right').addEventListener('click', () => api.setSettings({ rightPanel: 
 
 // ---- Center views: the mode's own view, or history / settings covering it ----
 
-let cover = null; // null | 'history' | 'settings' | 'file'
+let cover = null; // null | 'history' | 'settings' | 'file' | 'board'
 
 function setCover(next) {
   if (SETTINGS_WINDOW) next = 'settings'; // the settings window shows nothing else
@@ -202,6 +202,7 @@ function setCover(next) {
   $('settings-panel').hidden = cover !== 'settings';
   const fileView = $('file-view');
   if (fileView) fileView.hidden = cover !== 'file';
+  $('board-view').hidden = cover !== 'board';
   // Keep the bottom chat composer visible when viewing a shared file so you can talk to agents while inspecting code/diffs.
   document.body.classList.toggle('covered', cover === 'history' || cover === 'settings');
   document.body.classList.toggle('settings', cover === 'settings');
@@ -517,7 +518,46 @@ const LATE_MS = 60_000;
 const SETUP_CLIENTS = ['claude-code', 'cursor', 'antigravity', 'copilot-cli'];
 let roomState = { agents: [], messages: [], running: [] };
 
+let planMode = false;
+let savedPlanner = '';
+
+function updatePromptPlaceholder() {
+  if (planMode) {
+    promptEl.placeholder = `Planlanacak işi yaz… (aktif proje: ${board?.project?.name || 'seçilmedi'})`;
+  } else {
+    promptEl.placeholder = sendKey === 'enter' ? 'Mesaj yaz… (Enter: gönder)' : 'Mesaj yaz… (Ctrl+Enter: gönder)';
+  }
+}
+
+function renderPlannerSelect() {
+  const sel = $('set-planner');
+  if (!sel) return;
+  const names = [...new Set((roomState.agents || []).map((a) => a.name))];
+  if (savedPlanner && !names.some((n) => n.toLowerCase() === savedPlanner.toLowerCase())) names.push(savedPlanner);
+  sel.replaceChildren(
+    Object.assign(el('option', null, 'otomatik'), { value: '' }),
+    ...names.map((n) => Object.assign(el('option', null, n), { value: n })),
+  );
+  sel.value = names.find((n) => n.toLowerCase() === savedPlanner.toLowerCase()) ?? '';
+}
+
 async function sendRoom(text) {
+  if (planMode) {
+    if (!text) return;
+    const res = await api.plan.start(text);
+    if (!res?.ok) {
+      statusEl.textContent = res?.error || 'Planlama başlatılamadı.';
+      return;
+    }
+    statusEl.textContent = `Planlama başlatıldı (plan: ${res.planId}, planlayıcı: ${res.planner}).`;
+    activePlan = res.planId;
+    renderBoard(res);
+    setCover('board');
+    setProjTab('board');
+    promptEl.value = '';
+    paintPrompt();
+    return;
+  }
   const hasAtt = typeof pendingAttachmentIds === 'function' && pendingAttachmentIds().length;
   if (!text && !hasAtt) return;
   if (!roomState.agents.length) {
@@ -693,6 +733,7 @@ function renderFeed() {
 function renderRoom(view) {
   roomState = view;
   renderAgents();
+  renderPlannerSelect();
   renderUsage();
   if (!$('resume-card').hidden) renderResumeTo();
   renderFeed();
@@ -702,6 +743,29 @@ function renderRoom(view) {
 }
 
 api.onRoom(renderRoom);
+
+// "Sohbetten kaydet": ask the planner agent to save ideas/decisions/research from this chat as notes.
+$('capture-chat').addEventListener('click', async () => {
+  const btn = $('capture-chat');
+  btn.disabled = true;
+  try {
+    const res = await api.notes.captureChat();
+    statusEl.textContent = res?.ok ? `Sohbet kaydı ${res.planner} ajanına gönderildi.` : res?.error || 'Sohbet kaydı başlatılamadı.';
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// "+": new chat. The room log clears, history starts a new session, and every agent is told to switch.
+$('new-chat').addEventListener('click', async () => {
+  const btn = $('new-chat');
+  btn.disabled = true;
+  try {
+    await api.newChat();
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 // ---- History: list in the left panel, messages in the center ----
 
@@ -985,7 +1049,9 @@ function showSettings(s) {
   }
   renderUsage();
   sendKey = s.sendKey;
-  promptEl.placeholder = s.sendKey === 'enter' ? 'Mesaj yaz… (Enter: gönder)' : 'Mesaj yaz… (Ctrl+Enter: gönder)';
+  savedPlanner = s.planner || '';
+  renderPlannerSelect();
+  updatePromptPlaceholder();
   sendBtn.title = `İşaretli hepsine gönder (${s.sendKey === 'enter' ? 'Enter' : 'Ctrl+Enter'})`;
   document.documentElement.style.setProperty('--frame', `${s.frameWidth}px`);
   window.frameSettings?.({ speed: s.frameSpeed });
@@ -1209,6 +1275,7 @@ bind('set-screenshots', 'change', (e) => ({ screenshots: e.checked }));
 bind('set-screenshot-web', 'change', (e) => ({ screenshotWeb: e.checked }));
 bind('set-dictation-preload', 'change', (e) => ({ dictationPreload: e.checked }));
 bind('set-voice-engine', 'change', (e) => ({ voiceEngine: e.value }));
+bind('set-planner', 'change', (e) => ({ planner: e.value }));
 $('set-open-folder').addEventListener('click', () => api.openDataFolder());
 
 api.onSettings(showSettings);
@@ -2257,3 +2324,815 @@ function renderActivity() {
   for (const s of sites.slice(1)) api.show(s.id);
   select(sites[0].id);
 })();
+
+
+// ---- Projects & idea board (Projeler / Fikirler): agents use project_* / board_* MCP tools ----
+
+let board = { activeProject: '', project: null, projects: [], plans: [], columns: [], cards: [] };
+let activePlan = ''; // '' = Genel (unplanned), or 8-hex plan id
+let editing = null; // card id in the editor, or 'new'
+let boardFilter = ''; // '' = all, otherwise assignee name (case-insensitive)
+let newProjFolder = '';
+const PRIO_LABEL = { low: 'Düşük', normal: 'Normal', high: 'Yüksek' };
+
+function folderIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'bp-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z');
+  svg.append(p);
+  return svg;
+}
+
+function focusBoardColumn(colId) {
+  setCover('board');
+  setProjTab('board');
+  const col = $('board-cols').querySelector(`.board-col[data-column="${colId}"]`);
+  if (!col) return;
+  col.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  col.classList.remove('flash');
+  void col.offsetWidth;
+  col.classList.add('flash');
+  setTimeout(() => col.classList.remove('flash'), 900);
+}
+
+function boardResult(res) {
+  if (!res) return;
+  if (res.error) alert(res.error);
+  renderBoard(res);
+}
+
+function renderBoard(s) {
+  if (s) {
+    const prevProj = board.activeProject;
+    board = s;
+    if (board.activeProject !== prevProj) activePlan = '';
+  }
+  const activeProj = board.project || null;
+  const plans = board.plans || [];
+  if (activePlan && !plans.some((p) => p.id === activePlan)) activePlan = '';
+  const selectedPlan = activePlan ? plans.find((p) => p.id === activePlan) || null : null;
+
+  $('board-name').textContent = activeProj?.name || 'Fikir panosu';
+  $('board-path').textContent = activeProj ? (activeProj.folder || 'klasör yok') : 'proje seçilmedi';
+  $('board-add').disabled = !activeProj;
+  updatePromptPlaceholder();
+
+  // Subhead: selected plan title (double-click to rename) + request (2-line clamped)
+  const titleEl = $('board-plan-title');
+  titleEl.textContent = selectedPlan ? selectedPlan.title : 'Genel';
+  titleEl.classList.toggle('editable', !!selectedPlan);
+  titleEl.title = selectedPlan ? 'Çift tıkla: plan adını düzenle' : 'Plansız kartlar';
+  const reqEl = $('board-plan-req');
+  if (selectedPlan && selectedPlan.request) {
+    reqEl.textContent = selectedPlan.request;
+    reqEl.title = selectedPlan.request;
+    reqEl.hidden = false;
+  } else {
+    reqEl.textContent = '';
+    reqEl.title = '';
+    reqEl.hidden = true;
+  }
+
+  // Filter cards to the selected plan (or Genel when activePlan === '')
+  const planCards = activePlan
+    ? board.cards.filter((k) => k.plan === activePlan)
+    : board.cards.filter((k) => !k.plan);
+
+  // Approve / reject banner ONLY on that plan's board
+  const plansEl = $('board-plans');
+  const ideaCount = selectedPlan ? planCards.filter((k) => k.column === 'idea').length : 0;
+  if (selectedPlan && ideaCount > 0) {
+    const bar = el('div', 'board-plan-bar');
+    const okBtn = el('button', 'primary', 'Planı onayla');
+    okBtn.addEventListener('click', async () => boardResult(await api.plan.approve(selectedPlan.id)));
+    const noBtn = el('button', 'ghost danger', 'Reddet');
+    noBtn.addEventListener('click', async () => {
+      if (!confirm(`"${selectedPlan.title}" planı (${ideaCount} görev) reddedilip silinsin mi?`)) return;
+      const r = await api.plan.reject(selectedPlan.id);
+      if (r?.ok) activePlan = '';
+      boardResult(r);
+    });
+    bar.append(el('span', 'ce-grow', `${selectedPlan.title}: ${ideaCount} görev önerildi`), okBtn, noBtn);
+    plansEl.replaceChildren(bar);
+  } else {
+    plansEl.replaceChildren();
+  }
+
+  const filterEl = $('board-filter');
+  const people = [...new Set(['Sen', ...(roomState.agents || []).map((a) => a.name), ...planCards.map((k) => k.assignee).filter(Boolean)])];
+  if (boardFilter && !people.some((p) => p.toLowerCase() === boardFilter.toLowerCase())) people.push(boardFilter);
+  filterEl.replaceChildren(
+    Object.assign(el('option', null, 'Hepsi'), { value: '' }),
+    ...people.map((n) => Object.assign(el('option', null, n), { value: n })),
+  );
+  filterEl.value = people.find((p) => p.toLowerCase() === boardFilter.toLowerCase()) ?? '';
+  const visibleCards = boardFilter
+    ? planCards.filter((k) => k.assignee.toLowerCase() === boardFilter.toLowerCase())
+    : planCards;
+
+  const projects = board.projects || [];
+  const projEl = $('board-projects');
+  if (!projects.length) {
+    projEl.replaceChildren(el('div', 'bp-empty', 'Henüz proje yok. "+ Proje" ile yeni bir proje oluştur.'));
+  } else {
+    projEl.replaceChildren(
+      ...projects.map((p) => {
+        const isActive = p.id === board.activeProject;
+        const item = el('div', isActive ? 'bp-item active' : 'bp-item');
+        const row = el('div', 'bp-row');
+        row.title = p.folder || p.name;
+        const info = el('div', 'bp-info');
+        info.append(el('div', 'bp-name', p.name), el('div', 'bp-path', p.folder || 'klasör yok'));
+        const rm = el('button', 'bp-rm', '×');
+        rm.title = 'Çöp kutusuna taşı';
+        rm.setAttribute('aria-label', `${p.name} projesini çöp kutusuna taşı`);
+        rm.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!confirm(`"${p.name}" projesi çöp kutusuna taşınsın mı?`)) return;
+          boardResult(await api.projects.remove(p.id));
+        });
+        row.append(folderIcon(), info, rm);
+        row.addEventListener('click', async () => {
+          if (!isActive) {
+            activePlan = '';
+            boardResult(await api.projects.select(p.id));
+          }
+          setCover('board');
+        });
+        item.append(row);
+        if (isActive) {
+          const planList = el('ul', 'bp-plans');
+          const genelCards = board.cards.filter((k) => !k.plan);
+          const genelDone = genelCards.filter((k) => k.column === 'done').length;
+          const genelLi = el('li', !activePlan ? 'bp-plan on' : 'bp-plan');
+          genelLi.append(
+            el('span', 'plan-dot done'),
+            el('span', 'bp-plan-name', 'Genel'),
+            el('span', 'bp-prog', `${genelDone}/${genelCards.length}`),
+          );
+          genelLi.addEventListener('click', () => {
+            activePlan = '';
+            setCover('board');
+            setProjTab('board');
+            renderBoard();
+          });
+          planList.append(genelLi);
+          for (const pl of plans) {
+            const li = el('li', activePlan === pl.id ? 'bp-plan on' : 'bp-plan');
+            li.title = pl.request || pl.title;
+            li.append(
+              el('span', `plan-dot ${pl.status}`),
+              el('span', 'bp-plan-name', pl.title),
+              el('span', 'bp-prog', `${pl.done}/${pl.total}`),
+            );
+            li.addEventListener('click', () => {
+              activePlan = pl.id;
+              setCover('board');
+              setProjTab('board');
+              renderBoard();
+            });
+            planList.append(li);
+          }
+          item.append(planList);
+        }
+        return item;
+      }),
+    );
+  }
+
+  const cols = $('board-cols');
+  cols.replaceChildren(
+    ...board.columns.map((c) => {
+      const col = el('div', 'board-col');
+      col.dataset.column = c.id;
+      const cards = visibleCards.filter((k) => k.column === c.id);
+      const head = el('div', 'board-col-head');
+      head.append(el('b', null, c.title), el('span', 'board-count', String(cards.length)));
+      const list = el('div', 'board-list');
+      for (const k of cards) list.append(boardCard(k));
+      // Drop: before the card under the pointer, or at the end of the column.
+      col.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        col.classList.add('drop');
+      });
+      col.addEventListener('dragleave', (e) => {
+        if (!col.contains(e.relatedTarget)) col.classList.remove('drop');
+      });
+      col.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        col.classList.remove('drop');
+        const id = e.dataTransfer.getData('text/card');
+        if (!id) return;
+        const target = e.target.closest?.('.board-card');
+        if (target && target.dataset.id === id) return;
+        const others = [...list.querySelectorAll('.board-card')].filter((x) => x.dataset.id !== id);
+        const index = target ? others.indexOf(target) : others.length;
+        boardResult(await api.board.update(id, { column: c.id }, index));
+      });
+      col.append(head, list);
+      return col;
+    }),
+  );
+  if (editing && editing !== 'new' && !board.cards.some((k) => k.id === editing)) closeCardEditor();
+}
+
+function boardCard(k) {
+  const card = el('div', `board-card prio-${k.priority}`);
+  card.dataset.id = k.id;
+  card.draggable = true;
+  card.addEventListener('dragstart', (e) => {
+    e.dataTransfer.setData('text/card', k.id);
+    e.dataTransfer.effectAllowed = 'move';
+    card.classList.add('dragging');
+  });
+  card.addEventListener('dragend', () => card.classList.remove('dragging'));
+  card.addEventListener('click', () => openCardEditor(k.id));
+  card.append(el('div', 'board-card-title', k.title));
+  if (k.desc) card.append(el('div', 'board-card-desc', k.desc.length > 140 ? `${k.desc.slice(0, 140)}…` : k.desc));
+  const meta = el('div', 'board-card-meta');
+  if (k.priority !== 'normal') meta.append(el('span', `prio prio-${k.priority}`, PRIO_LABEL[k.priority]));
+  if (k.assignee) meta.append(el('span', 'assignee', k.assignee));
+  else if (k.suggested) meta.append(el('span', 'suggested', k.suggested));
+  if (k.comments.length) meta.append(el('span', 'muted', `💬 ${k.comments.length}`));
+  if (k.files.length) meta.append(el('span', 'muted', `📄 ${k.files.length}`));
+  if (meta.childElementCount) card.append(meta);
+  return card;
+}
+
+function renderCardComments(k) {
+  $('ce-comments').replaceChildren(
+    ...(k?.comments ?? []).map((m) => {
+      const row = el('div', 'ce-comment');
+      row.append(el('b', null, m.by), el('span', 'muted', ` · ${new Date(m.ts).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' })}`), el('div', null, m.text));
+      return row;
+    }),
+  );
+}
+
+function openCardEditor(id) {
+  const k = id === 'new' ? null : board.cards.find((c) => c.id === id);
+  if (id !== 'new' && !k) return;
+  editing = id;
+  $('ce-title').value = k?.title ?? '';
+  $('ce-desc').value = k?.desc ?? '';
+  $('ce-column').replaceChildren(...board.columns.map((c) => Object.assign(el('option', null, c.title), { value: c.id })));
+  $('ce-column').value = k?.column ?? 'idea';
+  $('ce-priority').value = k?.priority ?? 'normal';
+  $('ce-assignee').value = k?.assignee ?? '';
+  $('ce-people').replaceChildren(
+    ...['Sen', ...new Set((roomState.agents || []).map((a) => a.name))].map((n) => Object.assign(el('option'), { value: n })),
+  );
+  $('ce-files').value = (k?.files ?? []).join('\n');
+  renderCardComments(k);
+  $('ce-comment').value = '';
+  $('ce-comment').parentNode.hidden = !k;
+  $('ce-delete').hidden = !k;
+  $('card-edit').hidden = false;
+  $('ce-title').focus();
+}
+
+function closeCardEditor() {
+  editing = null;
+  $('card-edit').hidden = true;
+}
+
+function closeProjForm() {
+  newProjFolder = '';
+  $('pf-name').value = '';
+  $('pf-desc').value = '';
+  $('pf-folder').textContent = 'klasör yok';
+  $('pf-folder').title = '';
+  $('proj-form').hidden = true;
+}
+
+$('plan-btn').addEventListener('click', () => {
+  planMode = !planMode;
+  $('plan-btn').classList.toggle('on', planMode);
+  $('plan-btn').setAttribute('aria-pressed', String(planMode));
+  updatePromptPlaceholder();
+  promptEl.focus();
+});
+
+$('board-pick').addEventListener('click', () => {
+  const form = $('proj-form');
+  if (form.hidden) {
+    form.hidden = false;
+    $('pf-name').focus();
+  } else {
+    closeProjForm();
+  }
+});
+$('pf-cancel').addEventListener('click', closeProjForm);
+$('pf-pick').addEventListener('click', async () => {
+  const res = await api.projects.pickFolder();
+  if (res?.ok && res.folder) {
+    newProjFolder = res.folder;
+    $('pf-folder').textContent = res.folder;
+    $('pf-folder').title = res.folder;
+  }
+});
+$('pf-save').addEventListener('click', async () => {
+  const name = $('pf-name').value.trim();
+  if (!name) return $('pf-name').focus();
+  const res = await api.projects.create({ name, desc: $('pf-desc').value, folder: newProjFolder });
+  if (res?.ok) {
+    closeProjForm();
+    setCover('board');
+  }
+  boardResult(res);
+});
+$('pf-name').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    $('pf-save').click();
+  } else if (e.key === 'Escape') {
+    e.stopPropagation();
+    closeProjForm();
+  }
+});
+$('board-filter').addEventListener('change', (e) => {
+  boardFilter = e.target.value;
+  renderBoard();
+});
+$('board-close').addEventListener('click', () => setCover(null));
+$('board-add').addEventListener('click', () => openCardEditor('new'));
+$('ce-cancel').addEventListener('click', closeCardEditor);
+$('card-edit').addEventListener('click', (e) => e.target === $('card-edit') && closeCardEditor());
+$('board-plan-title').addEventListener('dblclick', () => {
+  if (!activePlan) return;
+  const plan = (board.plans || []).find((p) => p.id === activePlan);
+  if (!plan) return;
+  const titleEl = $('board-plan-title');
+  const inp = el('input', 'board-plan-input');
+  inp.value = plan.title;
+  inp.maxLength = 120;
+  let done = false;
+  const commit = async (save) => {
+    if (done) return;
+    done = true;
+    const next = inp.value.trim();
+    if (save && next && next !== plan.title) {
+      boardResult(await api.plan.update(plan.id, { title: next }));
+    } else {
+      renderBoard();
+    }
+  };
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); commit(true); }
+    else if (e.key === 'Escape') { e.stopPropagation(); commit(false); }
+  });
+  inp.addEventListener('blur', () => commit(true));
+  titleEl.replaceChildren(inp);
+  inp.focus();
+  inp.select();
+});
+$('ce-save').addEventListener('click', async () => {
+  const fields = {
+    title: $('ce-title').value,
+    desc: $('ce-desc').value,
+    column: $('ce-column').value,
+    priority: $('ce-priority').value,
+    assignee: $('ce-assignee').value,
+    files: $('ce-files').value.split('\n').map((x) => x.trim()).filter(Boolean),
+  };
+  if (editing === 'new' && activePlan) fields.plan = activePlan;
+  if (!fields.title.trim()) return $('ce-title').focus();
+  const res = editing === 'new' ? await api.board.add(fields) : await api.board.update(editing, fields);
+  if (res?.ok) closeCardEditor();
+  boardResult(res);
+});
+$('ce-delete').addEventListener('click', async () => {
+  if (!editing || editing === 'new' || !confirm('Bu kart silinsin mi?')) return;
+  const id = editing;
+  closeCardEditor();
+  boardResult(await api.board.remove(id));
+});
+const sendComment = async () => {
+  const t = $('ce-comment').value.trim();
+  if (!t || !editing || editing === 'new') return;
+  const id = editing;
+  const res = await api.board.comment(id, t);
+  boardResult(res);
+  if (res?.ok) openCardEditor(id);
+};
+$('ce-comment-send').addEventListener('click', sendComment);
+$('ce-comment').addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), sendComment()));
+$('card-edit').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.stopPropagation();
+    closeCardEditor();
+  }
+});
+
+api.onBoard((s) => {
+  renderBoard(s);
+  if (projTab === 'brief') renderBrief();
+  if (projTab === 'notes' && board.activeProject !== notesState.projectId) loadNotes();
+  if (projTab === 'notes' && notesState.activeNote) renderNoteDetail();
+  if (editing && editing !== 'new' && !$('card-edit').hidden) {
+    if (document.activeElement?.closest?.('#card-edit') == null) openCardEditor(editing);
+    else renderCardComments(board.cards.find((c) => c.id === editing));
+  }
+});
+api.board.state().then(renderBoard);
+
+// ---- Project tabs (Pano | Notlar | Brief), Notes UI, and Fikir Bankası global search (F4) ----
+// Security: all dynamic DOM is built with el() / createElement / textContent — never innerHTML.
+
+let projTab = 'board'; // 'board' | 'notes' | 'brief'
+const KIND_LABEL = { idea: 'Fikir', decision: 'Karar', research: 'Araştırma', note: 'Not' };
+const STATUS_NOTE_LABEL = { raw: 'Ham', evaluated: 'Değerlendirildi', selected: 'Seçildi', converted: 'Dönüştürüldü', shelved: 'Rafta' };
+let notesState = { projectId: '', notes: [], activeId: '', activeNote: null, editingBody: false };
+let bankTimer = null;
+
+function setProjTab(tab) {
+  projTab = ['board', 'notes', 'brief'].includes(tab) ? tab : 'board';
+  for (const btn of $('proj-tabs').querySelectorAll('.proj-tab')) {
+    btn.classList.toggle('on', btn.dataset.tab === projTab);
+  }
+  $('tab-board').hidden = projTab !== 'board';
+  $('tab-notes').hidden = projTab !== 'notes';
+  $('tab-brief').hidden = projTab !== 'brief';
+  $('board-filter').hidden = projTab !== 'board';
+  $('board-add').hidden = projTab !== 'board';
+  if (projTab === 'notes') loadNotes();
+  if (projTab === 'brief') renderBrief();
+}
+
+for (const btn of $('proj-tabs').querySelectorAll('.proj-tab')) {
+  btn.addEventListener('click', () => setProjTab(btn.dataset.tab));
+}
+
+function renderMarkdownDom(container, md) {
+  const text = String(md ?? '').replace(/\r\n/g, '\n');
+  const lines = text.split('\n');
+  const frag = document.createDocumentFragment();
+  let para = [];
+  let list = null;
+  const flushPara = () => {
+    if (!para.length) return;
+    frag.append(el('p', null, para.join('\n')));
+    para = [];
+  };
+  const flushList = () => {
+    if (!list) return;
+    frag.append(list);
+    list = null;
+  };
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (!line.trim()) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    const h3 = /^###\s+(.*)$/.exec(line);
+    if (h3) { flushPara(); flushList(); frag.append(el('h4', null, h3[1])); continue; }
+    const h2 = /^##\s+(.*)$/.exec(line);
+    if (h2) { flushPara(); flushList(); frag.append(el('h3', null, h2[1])); continue; }
+    const h1 = /^#\s+(.*)$/.exec(line);
+    if (h1) { flushPara(); flushList(); frag.append(el('h2', null, h1[1])); continue; }
+    const li = /^\s*(?:[-*]|\d+[.)])\s+(.*)$/.exec(line);
+    if (li) {
+      flushPara();
+      if (!list) list = el('ul');
+      list.append(el('li', null, li[1]));
+      continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  flushPara();
+  flushList();
+  if (!frag.childNodes.length) frag.append(el('p', 'muted', '(İçerik boş — "Düzenle" ile ekleyebilirsin.)'));
+  container.replaceChildren(frag);
+}
+
+function renderBrief() {
+  const p = board.project || null;
+  const disabled = !p;
+  $('brief-name').value = p?.name ?? '';
+  $('brief-desc').value = p?.desc ?? '';
+  $('brief-folder').textContent = p?.folder || 'klasör yok';
+  $('brief-folder').title = p?.folder || '';
+  for (const id of ['brief-name', 'brief-desc', 'brief-pick', 'brief-clear', 'brief-save']) $(id).disabled = disabled;
+  $('brief-status').textContent = '';
+}
+
+$('brief-pick').addEventListener('click', async () => {
+  if (!board.activeProject) return;
+  const res = await api.projects.pickFolder(board.activeProject);
+  if (res?.ok) {
+    renderBoard(res);
+    renderBrief();
+    $('brief-status').textContent = 'Klasör güncellendi.';
+  } else if (res?.error) {
+    $('brief-status').textContent = res.error;
+  }
+});
+
+$('brief-clear').addEventListener('click', async () => {
+  if (!board.activeProject) return;
+  const res = await api.projects.update(board.activeProject, { folder: '' });
+  boardResult(res);
+  renderBrief();
+  if (res?.ok) $('brief-status').textContent = 'Klasör kaldırıldı.';
+});
+
+$('brief-save').addEventListener('click', async () => {
+  if (!board.activeProject) return;
+  const name = $('brief-name').value.trim();
+  if (!name) return $('brief-name').focus();
+  const res = await api.projects.update(board.activeProject, { name, desc: $('brief-desc').value });
+  boardResult(res);
+  if (res?.ok) $('brief-status').textContent = 'Kaydedildi.';
+  else if (res?.error) $('brief-status').textContent = res.error;
+});
+
+function renderNotesList() {
+  const listEl = $('notes-list');
+  const sort = $('notes-sort').value;
+  const items = [...notesState.notes];
+  if (sort === 'score') {
+    items.sort((a, b) => (b.avgScore ?? -1) - (a.avgScore ?? -1) || b.updatedAt - a.updatedAt);
+  } else {
+    items.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+  if (!items.length) {
+    listEl.replaceChildren(el('div', 'empty-state', board.activeProject ? 'Not bulunamadı.' : 'Önce bir proje seç.'));
+    return;
+  }
+  const planNameOf = (pid) => {
+    if (!pid) return 'Genel';
+    const found = (board.plans || []).find((p) => p.id === pid);
+    return found ? found.title : `Plan ${pid}`;
+  };
+  const showPlanBadge = $('notes-scope').value === 'all';
+  listEl.replaceChildren(
+    ...items.map((n) => {
+      const row = el('div', n.id === notesState.activeId ? 'note-row active' : 'note-row');
+      row.append(el('div', 'note-row-title', n.title));
+      const meta = el('div', 'note-row-meta');
+      meta.append(el('span', 'note-badge', KIND_LABEL[n.kind] || n.kind));
+      if (showPlanBadge) meta.append(el('span', 'note-badge', planNameOf(n.plan)));
+      meta.append(el('span', null, STATUS_NOTE_LABEL[n.status] || n.status));
+      if (n.avgScore != null) meta.append(el('span', null, `⌀${n.avgScore}`));
+      row.append(meta);
+      row.addEventListener('click', () => openNote(n.id));
+      return row;
+    }),
+  );
+}
+
+function renderNoteDetail() {
+  const n = notesState.activeNote;
+  $('nd-empty').hidden = !!n;
+  $('nd-body').hidden = !n;
+  if (!n) return;
+  $('nd-title').value = n.title;
+  $('nd-kind').value = n.kind;
+  $('nd-status').value = n.status;
+  const ndPlan = $('nd-plan');
+  ndPlan.replaceChildren(
+    Object.assign(el('option', null, 'Genel'), { value: '' }),
+    ...(board.plans || []).map((pl) => Object.assign(el('option', null, pl.title), { value: pl.id })),
+  );
+  ndPlan.value = n.plan || '';
+  $('nd-tags').value = (n.tags || []).join(', ');
+  $('nd-convert').hidden = n.kind !== 'idea';
+  $('nd-body-view').hidden = notesState.editingBody;
+  $('nd-body-edit').hidden = !notesState.editingBody;
+  $('nd-edit-cancel').hidden = !notesState.editingBody;
+  $('nd-edit-toggle').textContent = notesState.editingBody ? 'Kaydet' : 'Düzenle';
+  if (notesState.editingBody) {
+    $('nd-body-edit').value = n.body || '';
+  } else {
+    renderMarkdownDom($('nd-body-view'), n.body || '');
+  }
+  $('nd-avg').textContent = n.avgScore != null ? `⌀ ${n.avgScore}` : '';
+  const scoresEl = $('nd-scores');
+  if (n.scores?.length) {
+    scoresEl.replaceChildren(
+      ...n.scores.map((s) => {
+        const r = el('div', 'nd-score-row');
+        r.append(el('b', null, s.by), el('span', 'muted', s.label || '—'), el('span', null, `${s.score}/10`), el('span', 'muted', s.reason || ''));
+        return r;
+      }),
+    );
+  } else {
+    scoresEl.replaceChildren(el('div', 'muted', 'Henüz puan yok.'));
+  }
+  const srcEl = $('nd-sources');
+  if (n.sources?.length) {
+    srcEl.replaceChildren(
+      ...n.sources.map((ref) => {
+        const b = el('button', 'nd-source', ref);
+        b.type = 'button';
+        b.addEventListener('click', () => showThread(ref));
+        return b;
+      }),
+    );
+  } else {
+    srcEl.replaceChildren(el('div', 'muted', 'Bağlı mesaj yok.'));
+  }
+}
+
+async function loadNotes() {
+  const pid = board.activeProject;
+  notesState.projectId = pid;
+  if (!pid) {
+    notesState.notes = [];
+    notesState.activeId = '';
+    notesState.activeNote = null;
+    renderNotesList();
+    renderNoteDetail();
+    return;
+  }
+  const filter = {
+    q: $('notes-q').value.trim(),
+    kind: $('notes-kind').value,
+    status: $('notes-status').value,
+    plan: $('notes-scope').value === 'all' ? 'all' : activePlan,
+  };
+  const res = await api.notes.list(pid, filter);
+  if (!res?.ok) return;
+  notesState.notes = res.notes || [];
+  renderNotesList();
+  if (notesState.activeId && !notesState.editingBody) {
+    if (notesState.notes.some((n) => n.id === notesState.activeId)) {
+      const g = await api.notes.get(pid, notesState.activeId);
+      if (g?.ok) {
+        notesState.activeNote = g.note;
+        renderNoteDetail();
+      }
+    } else {
+      notesState.activeId = '';
+      notesState.activeNote = null;
+      renderNoteDetail();
+    }
+  }
+}
+
+async function openNote(id, editMode = false) {
+  if (!board.activeProject) return;
+  const res = await api.notes.get(board.activeProject, id);
+  if (!res?.ok) return;
+  notesState.activeId = id;
+  notesState.activeNote = res.note;
+  notesState.editingBody = editMode;
+  renderNotesList();
+  renderNoteDetail();
+  if (editMode) $('nd-title').focus();
+}
+
+for (const id of ['notes-q', 'notes-kind', 'notes-status', 'notes-scope']) {
+  $(id).addEventListener(id === 'notes-q' ? 'input' : 'change', loadNotes);
+}
+$('notes-sort').addEventListener('change', renderNotesList);
+
+$('note-add').addEventListener('click', async () => {
+  if (!board.activeProject) return alert('Önce bir proje seç.');
+  const res = await api.notes.create(board.activeProject, { title: 'Yeni fikir', kind: 'idea', status: 'raw', plan: activePlan });
+  if (!res?.ok) return alert(res?.error || 'Not oluşturulamadı.');
+  await loadNotes();
+  await openNote(res.note.id, true);
+});
+
+const saveNoteMeta = async () => {
+  if (!notesState.activeNote || !board.activeProject) return;
+  const title = $('nd-title').value.trim();
+  if (!title) return;
+  const tags = $('nd-tags').value.split(',').map((t) => t.trim()).filter(Boolean);
+  const res = await api.notes.update(board.activeProject, notesState.activeNote.id, {
+    title,
+    kind: $('nd-kind').value,
+    status: $('nd-status').value,
+    plan: $('nd-plan').value,
+    tags,
+  });
+  if (res?.ok) {
+    notesState.activeNote = res.note;
+    renderNoteDetail();
+    loadNotes();
+  } else if (res?.error) {
+    alert(res.error);
+  }
+};
+for (const id of ['nd-title', 'nd-kind', 'nd-status', 'nd-plan', 'nd-tags']) $(id).addEventListener('change', saveNoteMeta);
+
+$('nd-edit-toggle').addEventListener('click', async () => {
+  if (!notesState.activeNote || !board.activeProject) return;
+  if (!notesState.editingBody) {
+    notesState.editingBody = true;
+    renderNoteDetail();
+    $('nd-body-edit').focus();
+    return;
+  }
+  const res = await api.notes.update(board.activeProject, notesState.activeNote.id, { body: $('nd-body-edit').value });
+  if (res?.ok) {
+    notesState.activeNote = res.note;
+    notesState.editingBody = false;
+    renderNoteDetail();
+    loadNotes();
+  } else if (res?.error) {
+    alert(res.error);
+  }
+});
+$('nd-edit-cancel').addEventListener('click', () => {
+  notesState.editingBody = false;
+  renderNoteDetail();
+});
+
+$('nd-score-btn').addEventListener('click', async () => {
+  if (!notesState.activeNote || !board.activeProject) return;
+  const val = Number($('nd-score-val').value);
+  if (!Number.isFinite(val) || val < 0 || val > 10 || $('nd-score-val').value === '') return $('nd-score-val').focus();
+  const res = await api.notes.score(board.activeProject, notesState.activeNote.id, {
+    score: val,
+    label: $('nd-score-label').value.trim(),
+    reason: $('nd-score-reason').value.trim(),
+  });
+  if (res?.ok) {
+    notesState.activeNote = res.note;
+    $('nd-score-val').value = '';
+    $('nd-score-label').value = '';
+    $('nd-score-reason').value = '';
+    renderNoteDetail();
+    loadNotes();
+  } else if (res?.error) {
+    alert(res.error);
+  }
+});
+
+$('nd-convert').addEventListener('click', async () => {
+  if (!notesState.activeNote || !board.activeProject) return;
+  const res = await api.notes.convert(board.activeProject, notesState.activeNote.id);
+  if (!res?.ok) return alert(res?.error || 'Dönüştürülemedi.');
+  if (res.planId) activePlan = res.planId;
+  renderBoard(res);
+  setProjTab('board');
+});
+
+$('nd-delete').addEventListener('click', async () => {
+  if (!notesState.activeNote || !board.activeProject) return;
+  if (!confirm(`"${notesState.activeNote.title}" notu çöp kutusuna taşınsın mı?`)) return;
+  const res = await api.notes.remove(board.activeProject, notesState.activeNote.id);
+  if (!res?.ok) return alert(res?.error || 'Silinemedi.');
+  notesState.activeId = '';
+  notesState.activeNote = null;
+  notesState.editingBody = false;
+  renderNoteDetail();
+  loadNotes();
+});
+
+api.onNotes((ev) => {
+  if (projTab === 'notes' && ev.projectId === board.activeProject) loadNotes();
+});
+
+// Fikir Bankası: search across all projects in the left sidebar.
+$('bank-search').addEventListener('input', () => {
+  clearTimeout(bankTimer);
+  const q = $('bank-search').value.trim();
+  if (!q) {
+    renderBoard();
+    return;
+  }
+  bankTimer = setTimeout(async () => {
+    const res = await api.notes.searchAll(q);
+    if (!res?.ok) return;
+    if ($('bank-search').value.trim() !== q) return;
+    const projEl = $('board-projects');
+    const hits = res.notes || [];
+    if (!hits.length) {
+      projEl.replaceChildren(el('div', 'bp-empty', `"${q}" için not bulunamadı.`));
+      return;
+    }
+    projEl.replaceChildren(
+      ...hits.map((n) => {
+        const card = el('div', 'bank-hit');
+        card.append(el('div', 'bank-hit-title', n.title));
+        const meta = el('div', 'bank-hit-meta');
+        meta.append(el('span', 'note-badge', n.projectName));
+        meta.append(el('span', 'note-badge', n.planTitle || 'Genel'));
+        if (n.avgScore != null) meta.append(el('span', null, `⌀${n.avgScore}`));
+        meta.append(el('span', null, KIND_LABEL[n.kind] || n.kind));
+        card.append(meta);
+        card.addEventListener('click', async () => {
+          if (n.projectId !== board.activeProject) {
+            const sel = await api.projects.select(n.projectId);
+            if (sel) board = sel;
+          }
+          activePlan = n.plan || '';
+          setCover('board');
+          setProjTab('notes');
+          await openNote(n.id);
+        });
+        return card;
+      }),
+    );
+  }, 150);
+});

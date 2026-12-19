@@ -1,6 +1,7 @@
 const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, dialog, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { randomBytes } = require('crypto');
 const state = require('./state');
 const { SITES } = require('./sites');
 const { WebMode } = require('./webmode');
@@ -14,6 +15,9 @@ const { AudioBridge } = require('./audio-bridge');
 const setup = require('./setup');
 const { Usage } = require('./usage');
 const { Workspace } = require('./workspace');
+const { columnTitle, COLUMNS } = require('./board');
+const { Projects } = require('./projects');
+const { Notes } = require('./notes');
 const { Attachments } = require('./attachments');
 const { Voice } = require('./voice');
 const { Dictation } = require('./dictation');
@@ -55,6 +59,38 @@ let settings = null; // same
 let usage = null; // same
 let attachments = null; // same
 const workspace = new Workspace(); // files the human shares with the agents
+let projects = null; // project store under <userData>/projects/ (created when the app is ready)
+let notes = null; // project notes / idea database (projects/<id>/notes/*.md)
+const activeProject = () => {
+  if (!projects) return null;
+  const id = settings?.get().activeProject || '';
+  if (!id) return null;
+  try {
+    return projects.get(id);
+  } catch {
+    return null;
+  }
+};
+const activeBoard = () => {
+  const cur = activeProject();
+  return cur ? projects.board(cur.id) : null;
+};
+const boardView = () => {
+  const cur = activeProject();
+  const st = cur ? projects.board(cur.id).state() : { file: '', columns: COLUMNS, cards: [] };
+  return {
+    ...st,
+    activeProject: cur?.id || '',
+    project: cur,
+    projects: projects ? projects.list() : [],
+    plans: cur ? projects.plans(cur.id) : [],
+  };
+};
+const pushBoard = () => control && !control.isDestroyed() && control.webContents.send('board:update', boardView());
+const notifyAgents = (text) => {
+  const ids = [...room.agents.keys()];
+  room.post('system', text, { kind: 'system', to: ids.length ? ids : null });
+};
 const activity = new Activity(); // files the agents are reading / editing, from their transcripts
 const audio = WIN ? new AudioBridge() : null; // Windows has no parecord / paplay
 const voice = new Voice({ audio }); // reads agent messages aloud (off until the user turns it on)
@@ -392,6 +428,240 @@ function registerIpc() {
     const msg = room.post('user', text, { to: to && to.length ? to : null, attachments: atts });
     return { id: msg.id, recipients: Object.keys(msg.deliveries).length };
   });
+  ipcMain.handle('room:new', (_e) => {
+    if (!fromControl(_e)) return null;
+    memory.newSession();
+    const msg = room.newChat();
+    if (control && !control.isDestroyed()) control.webContents.send('history:changed');
+    return { id: msg.id, recipients: Object.keys(msg.deliveries).length };
+  });
+  // Projects & idea board (Projeler / Fikirler): human edits here, agents through project_* / board_* MCP tools.
+  const projectCall = (fn) => (_e, ...args) => {
+    if (!fromControl(_e)) return null;
+    try {
+      const extra = fn(...args);
+      return { ok: true, ...(extra && typeof extra === 'object' ? extra : {}), ...boardView() };
+    } catch (e) {
+      return { ok: false, error: e.message, ...boardView() };
+    }
+  };
+  const selectProjectById = (id) => {
+    const prev = settings.get().activeProject || '';
+    if (!id) {
+      applySettings({ activeProject: '' });
+      pushBoard();
+      return null;
+    }
+    const proj = projects.get(id);
+    applySettings({ activeProject: proj.id });
+    pushBoard();
+    if (proj.id !== prev) notifyAgents(`Aktif proje: ${proj.name}. board_list ile yeni panoyu oku.`);
+    return proj;
+  };
+  ipcMain.handle('project:list', () => (projects ? projects.list() : []));
+  ipcMain.handle('project:create', projectCall((fields) => {
+    const proj = projects.create(fields || {});
+    selectProjectById(proj.id);
+    return { created: proj };
+  }));
+  ipcMain.handle('project:update', projectCall((id, patch) => {
+    projects.update(id, patch || {});
+    pushBoard();
+  }));
+  ipcMain.handle('project:remove', projectCall((id) => {
+    const wasActive = (settings.get().activeProject || '') === id;
+    projects.remove(id);
+    if (wasActive) {
+      const next = projects.list()[0]?.id || '';
+      selectProjectById(next);
+    } else {
+      pushBoard();
+    }
+  }));
+  ipcMain.handle('project:select', projectCall((id) => {
+    selectProjectById(id);
+  }));
+  ipcMain.handle('project:pickFolder', async (_e, id) => {
+    if (!fromControl(_e)) return null;
+    const res = await dialog.showOpenDialog(control, { title: 'Proje klasörü seç', properties: ['openDirectory', 'createDirectory'] });
+    if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true, ...boardView() };
+    try {
+      const real = fs.realpathSync(path.resolve(res.filePaths[0]));
+      if (id) {
+        projects.update(id, { folder: real });
+        pushBoard();
+      }
+      return { ok: true, folder: real, ...boardView() };
+    } catch (e) {
+      return { ok: false, error: e.message, ...boardView() };
+    }
+  });
+  const boardCall = (fn) => (_e, ...args) => {
+    if (!fromControl(_e)) return null;
+    try {
+      const b = activeBoard();
+      if (!b) throw new Error('önce bir proje seç');
+      fn(b, ...args);
+      return { ok: true, ...boardView() };
+    } catch (e) {
+      return { ok: false, error: e.message, ...boardView() };
+    }
+  };
+  ipcMain.handle('board:state', () => boardView());
+  ipcMain.handle('board:add', boardCall((b, fields) => b.add(fields || {}, 'Sen')));
+  ipcMain.handle('board:update', boardCall((b, id, patch, index) => b.update(id, patch || {}, 'Sen', Number.isInteger(index) ? index : undefined)));
+  ipcMain.handle('board:comment', boardCall((b, id, text) => b.comment(id, text, 'Sen')));
+  ipcMain.handle('board:remove', boardCall((b, id) => b.remove(id, 'Sen')));
+  // Project notes / idea database (F3): IPC only; UI comes in F4.
+  const pushNotes = (projectId) => {
+    if (!control || control.isDestroyed() || !notes) return;
+    const pid = projectId || settings?.get().activeProject || '';
+    const list = pid ? notes.list(pid) : [];
+    control.webContents.send('notes:update', { projectId: pid, notes: list });
+  };
+  const notesCall = (fn) => (_e, ...args) => {
+    if (!fromControl(_e)) return null;
+    try {
+      const res = fn(...args);
+      return { ok: true, ...(res && typeof res === 'object' ? res : {}) };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  };
+  const resolvePid = (projectId) => {
+    const pid = projectId || settings?.get().activeProject || '';
+    if (!pid) throw new Error('önce bir proje seç');
+    return pid;
+  };
+  ipcMain.handle('notes:list', notesCall((projectId, filter) => ({ projectId: resolvePid(projectId), notes: notes.list(resolvePid(projectId), filter || {}) })));
+  ipcMain.handle('notes:get', notesCall((projectId, id) => ({ note: notes.get(resolvePid(projectId), id) })));
+  ipcMain.handle('notes:create', notesCall((projectId, fields) => ({ note: notes.create(resolvePid(projectId), fields || {}, 'Sen') })));
+  ipcMain.handle('notes:update', notesCall((projectId, id, patch) => {
+    const pid = resolvePid(projectId);
+    if (patch && patch.section) {
+      const n = notes.setSection(pid, id, patch.section, patch.text ?? '', 'Sen');
+      const { section, text, ...rest } = patch;
+      return { note: Object.keys(rest).length ? notes.update(pid, id, rest, 'Sen') : n };
+    }
+    return { note: notes.update(pid, id, patch || {}, 'Sen') };
+  }));
+  ipcMain.handle('notes:score', notesCall((projectId, id, fields) => ({ note: notes.score(resolvePid(projectId), id, fields || {}, 'Sen') })));
+  ipcMain.handle('notes:remove', notesCall((projectId, id) => ({ note: notes.remove(resolvePid(projectId), id, 'Sen') })));
+  ipcMain.handle('notes:searchAll', notesCall((q, opts) => ({ notes: notes.searchAll(q || '', opts || {}) })));
+  ipcMain.handle('notes:captureChat', (_e) => {
+    if (!fromControl(_e)) return null;
+    try {
+      const proj = activeProject();
+      if (!proj) throw new Error('önce bir proje seç');
+      const planner = findPlanner();
+      if (!planner) throw new Error('odada planlayıcı ajan yok');
+      const prompt = `📝 Bu sohbetteki fikir, karar ve araştırmaları aktif projeye (${proj.name}, ${proj.id}) kaydet: önce note_search ile tekrar var mı bak, sonra note_create/note_update; puanları note_score ile, kaynak mesajları note_link ile bağla.`;
+      room.post('user', prompt, { to: [planner.id] });
+      return { ok: true, planner: planner.name };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+  ipcMain.handle('notes:convert', (_e, projectId, id) => {
+    if (!fromControl(_e)) return null;
+    try {
+      const pid = resolvePid(projectId);
+      const note = notes.get(pid, id);
+      if (note.kind !== 'idea') throw new Error('yalnızca fikir türündeki notlar projeye dönüştürülebilir');
+      const lines = String(note.body ?? '').replace(/\r\n/g, '\n').split('\n');
+      let inSteps = false;
+      const steps = [];
+      for (const line of lines) {
+        const h = /^##\s+(.+?)\s*$/.exec(line);
+        if (h) {
+          inSteps = h[1].toLocaleLowerCase('tr') === 'sonraki adımlar';
+          continue;
+        }
+        if (inSteps) {
+          const item = /^\s*(?:[-*]|\d+[.)])\s+(.+?)\s*$/.exec(line);
+          if (item && item[1]) steps.push(item[1].slice(0, 200));
+        }
+      }
+      if (!steps.length) throw new Error('not içinde "## Sonraki adımlar" maddesi yok');
+      const plan = projects.createPlan(pid, { title: note.title, request: `Kaynak fikir: ${note.title}` });
+      const b = projects.board(pid);
+      for (const title of steps) {
+        b.add({ title, column: 'idea', plan: plan.id, desc: `Kaynak fikir: ${note.title} (${note.id})` }, 'Sen');
+      }
+      notes.update(pid, id, { status: 'converted', plan: plan.id }, 'Sen');
+      return { ok: true, count: steps.length, planId: plan.id, ...boardView() };
+    } catch (e) {
+      return { ok: false, error: e.message, ...boardView() };
+    }
+  });
+  // Planning mode (F2): send a prompt to the planner agent, then approve or reject the proposed cards.
+  const findPlanner = () => {
+    const agents = [...room.agents.values()];
+    if (!agents.length) return null;
+    const pref = (settings?.get().planner || '').trim().toLowerCase();
+    return (pref && agents.find((a) => a.name.toLowerCase() === pref)) || agents.find((a) => a.client === 'claude-code') || agents[0];
+  };
+  ipcMain.handle('plan:start', (_e, text) => {
+    if (!fromControl(_e)) return null;
+    try {
+      const body = String(text ?? '').trim();
+      if (!body) throw new Error('plan metni boş');
+      const proj = activeProject();
+      if (!proj) throw new Error('önce bir proje seç');
+      const planner = findPlanner();
+      if (!planner) throw new Error('odada planlayıcı ajan yok');
+      const plan = projects.createPlan(proj.id, { title: body.slice(0, 50), request: body });
+      const prompt = [
+        `🧭 PLANLAMA MODU · Proje: ${proj.name} (${proj.id}) · plan: ${plan.id}`,
+        `İstek: ${body}`,
+        `Kod yazma. İsteği küçük, bağımsız görevlere böl. Uygun kısa bir ad ver: plan_update ile title ayarla. Plan için önemli fikir/kararları note_create ile plan:'${plan.id}' vererek kaydet. Her görev için board_add çağır: project:'${proj.id}', column:'idea', plan:'${plan.id}', title, desc (ne yapılacak + kabul kriteri), priority, suggested (önerilen ajan), files. Bitince room_turn reply ile kısa plan özeti yaz.`,
+      ].join('\n');
+      room.post('user', prompt, { to: [planner.id] });
+      return { ok: true, planId: plan.id, planner: planner.name, ...boardView() };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+  ipcMain.handle('plan:update', (_e, planId, patch) => {
+    if (!fromControl(_e)) return null;
+    try {
+      const proj = activeProject();
+      if (!proj) throw new Error('önce bir proje seç');
+      const plan = projects.updatePlan(proj.id, planId, patch || {});
+      return { ok: true, plan, ...boardView() };
+    } catch (e) {
+      return { ok: false, error: e.message, ...boardView() };
+    }
+  });
+  ipcMain.handle('plan:approve', (_e, planId) => {
+    if (!fromControl(_e)) return null;
+    try {
+      const proj = activeProject();
+      if (!proj) throw new Error('önce bir proje seç');
+      const count = projects.board(proj.id).approvePlan(planId, 'Sen');
+      projects.updatePlan(proj.id, planId, { status: 'active' });
+      notifyAgents(`✅ Plan onaylandı (${proj.name}, plan: ${planId}): ${count} görev Yapılacak'ta. board_list project:'${proj.id}' plan:'${planId}' column:'todo' ile bak, işe başlamadan board_claim ile kartı al, bitince board_comment + board_update column:'done'.`);
+      return { ok: true, count, ...boardView() };
+    } catch (e) {
+      return { ok: false, error: e.message, ...boardView() };
+    }
+  });
+  ipcMain.handle('plan:reject', (_e, planId) => {
+    if (!fromControl(_e)) return null;
+    try {
+      const proj = activeProject();
+      if (!proj) throw new Error('önce bir proje seç');
+      const count = projects.board(proj.id).rejectPlan(planId, 'Sen');
+      projects.removePlanIfEmpty(proj.id, planId);
+      const planner = findPlanner();
+      if (planner) {
+        room.post('system', `Plan reddedildi (${proj.name}, ${planId}): ${count} görev kaldırıldı.`, { kind: 'system', to: [planner.id] });
+      }
+      return { ok: true, count, ...boardView() };
+    } catch (e) {
+      return { ok: false, error: e.message, ...boardView() };
+    }
+  });
   ipcMain.handle('history:sessions', () => memory.sessions());
   ipcMain.handle('history:session', (_e, id) => memory.messagesOf(id));
   ipcMain.handle('history:search', (_e, query) => memory.search(query, { limit: 200 }));
@@ -562,6 +832,81 @@ app.whenReady().then(async () => {
     if (room.agents.has(p.agentId)) room.post('system', `${p.name} için önerin (${p.id}) ${said}.`, { to: [p.agentId] });
     else room.system(`${p.agent} önerisi (${p.name}) ${said}.`);
   });
+  projects = new Projects(path.join(app.getPath('userData'), 'projects'));
+  notes = new Notes(projects);
+  notes.on('change', (projectId) => {
+    if (!control || control.isDestroyed()) return;
+    const pid = projectId || settings?.get().activeProject || '';
+    try {
+      control.webContents.send('notes:update', { projectId: pid, notes: pid ? notes.list(pid) : [] });
+    } catch {}
+  });
+  notes.on('event', (ev) => {
+    if (ev.by === 'Sen') return;
+    const tag = `[${ev.projectName}]`;
+    const t = `"${ev.note.title}"`;
+    const said = {
+      create: `${tag} ${ev.by} not ekledi: ${t} (${ev.note.kind})`,
+      update: `${tag} ${ev.by} ${t} notunu güncelledi`,
+      score: `${tag} ${ev.by} ${t} notuna puan verdi (ort. ${ev.note.avgScore ?? '-'})`,
+      link: `${tag} ${ev.by} ${t} notuna mesaj bağladı`,
+      remove: `${tag} ${ev.by} ${t} notunu çöp kutusuna taşıdı`,
+    }[ev.type];
+    if (said) room.system(said);
+  });
+  try {
+    const st = settings.get();
+    const legacy = [st.boardFolder, ...(st.boardFolders || [])].filter(Boolean);
+    const migrated = legacy.length ? projects.migrateFolders(legacy) : [];
+    const patch = {};
+    if (legacy.length) {
+      patch.boardFolder = '';
+      patch.boardFolders = [];
+    }
+    let nextActive = st.activeProject || '';
+    if (nextActive) {
+      try {
+        projects.get(nextActive);
+      } catch {
+        nextActive = '';
+      }
+    }
+    if (!nextActive && st.boardFolder) {
+      try {
+        const real = fs.realpathSync(path.resolve(st.boardFolder));
+        nextActive = projects.list().find((p) => p.folder === real)?.id || '';
+      } catch {}
+    }
+    if (!nextActive) nextActive = migrated[0]?.id || projects.list()[0]?.id || '';
+    if (nextActive !== (st.activeProject || '')) patch.activeProject = nextActive;
+    if (Object.keys(patch).length) settings.set(patch);
+  } catch (e) {
+    console.error('[projects] migrate failed:', e);
+  }
+  projects.on('change', pushBoard);
+  projects.on('board:change', pushBoard);
+  // Agents' board changes show up in the room, so the human sees who took or finished what.
+  projects.on('board:event', (proj, ev) => {
+    const tag = `[${proj.name}]`;
+    if (ev.type === 'assign' && ev.card.assignee) {
+      const want = ev.card.assignee.toLowerCase();
+      const ids = [...room.agents.values()]
+        .filter((a) => a.name.toLowerCase() === want && a.name.toLowerCase() !== String(ev.by || '').toLowerCase())
+        .map((a) => a.id);
+      if (ids.length) room.post('system', `${tag} sana kart atandı: ${ev.card.title} (${ev.card.id})`, { kind: 'system', to: ids });
+      return;
+    }
+    if (ev.by === 'Sen') return;
+    const t = `"${ev.card.title}"`;
+    const said = {
+      add: `${tag} ${ev.by} panoya kart ekledi: ${t} (${columnTitle(ev.card.column)})`,
+      claim: `${tag} ${ev.by}, ${t} görevini aldı`,
+      move: `${tag} ${ev.by} ${t} kartını ${columnTitle(ev.from)} → ${columnTitle(ev.card.column)} taşıdı`,
+      comment: `${tag} ${ev.by} ${t} kartına yorum yazdı`,
+      remove: `${tag} ${ev.by} ${t} kartını sildi`,
+    }[ev.type];
+    if (said) room.system(said);
+  });
   setInterval(pushRoom, 10_000).unref(); // Claude Code transcripts grow without room events
   room.on('message', recordRoomMessage);
   room.on('message', (msg) => voice.enqueue(msg));
@@ -588,7 +933,14 @@ app.whenReady().then(async () => {
   control.webContents.on('did-finish-load', () => applySettings());
 
   room.on('change', pushRoom);
-  startMcpServer(room, PORT, memory, { screenshot, workspace, get attachments() { return attachments; } })
+  startMcpServer(room, PORT, memory, {
+    screenshot,
+    workspace,
+    projects,
+    notes,
+    getActiveProject: () => settings?.get().activeProject || '',
+    get attachments() { return attachments; },
+  })
     .then(({ url }) => {
       mcpUrl = url;
       pushRoom();

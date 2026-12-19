@@ -65,7 +65,8 @@ class Room extends EventEmitter {
   // attachments: [{ id, name, mime, size, kind }] (see attachments.js); only the recipients may fetch them.
   post(from, text, { to = null, replyTo = null, kind = 'chat', attachments = [] } = {}) {
     const sender = from === 'user' ? null : this.agents.get(from);
-    const recipients = kind === 'system' ? [] : (to ?? [...this.agents.keys()]).filter((id) => id !== from && this.agents.has(id));
+    // System notices reach no agent unless `to` names them (e.g. the new-chat notice).
+    const recipients = (kind === 'system' && !to ? [] : (to ?? [...this.agents.keys()])).filter((id) => id !== from && this.agents.has(id));
     const msg = {
       id: randomUUID().slice(0, 8),
       ts: Date.now(),
@@ -157,6 +158,18 @@ class Room extends EventEmitter {
     const original = replyTo && this.messages.find((m) => m.id === replyTo);
     if (original) this.setDelivery(original, agentId, 'replied');
     return this.post(agentId, text, { replyTo: replyTo || null });
+  }
+
+  // Start a new chat: drop the shown log, keep the agents, and tell every agent so they switch context.
+  newChat() {
+    for (const agent of this.agents.values()) agent.cursor = 0;
+    this.messages = [];
+    const to = [...this.agents.keys()];
+    return this.post(
+      'system',
+      'Yeni sohbet başladı. Önceki konuşmanın bağlamını bırak; bundan sonraki mesajlar bu yeni sohbete ait. Dinlemeye devam et (room_turn).',
+      { kind: 'system', to: to.length ? to : null },
+    );
   }
 
   // May this agent fetch the attachment? Only if it was sent to it (or by it).

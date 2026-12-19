@@ -1,6 +1,7 @@
 // Local MCP server (Streamable HTTP, stateless) that lets coding agents join the room.
 // Listens on 127.0.0.1 only, with DNS-rebinding protection. Pure Node (no Electron).
 const http = require('http');
+const path = require('path');
 const { z } = require('zod');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
@@ -21,6 +22,15 @@ To take part:
 room_screenshot shows you the app window when you need to see the interface.
 room_attachment fetches files attached to messages sent to you.
 ws_list / ws_read / ws_propose_edit work on files the human shared in Tsunami; edits are applied only after the human approves.
+project_list / project_get show the projects and their brief + board summary.
+plan_list / plan_update list or rename/update plans inside a project.
+board_list / board_add / board_claim / board_update / board_comment work on a project's Kanban board (idea, todo, doing, done;
+defaults to the active project, or pass "project" by id or name). When working on a plan, pass "plan" to board_list so you
+only read that plan's cards. Claim a card with board_claim before starting work; when finished, write a comment and move it
+to "done".
+note_search / note_get / note_create / note_update / note_score / note_link manage the project notes & idea database.
+When an important idea, decision, or research finding comes up in chat, first check note_search for duplicates, then save
+it with note_create and rate it with note_score.
 room_history searches every saved past message (all sessions, room and web tabs) when you need earlier context.
 If a tool named here is missing from your tool list, call it through room_tool (tool: "list" shows all).
 If your host shows your token usage, pass it (cumulative for this session) in room_turn's "usage" now and then.`;
@@ -276,6 +286,363 @@ function buildServer(room, memory, app = {}) {
     wsTool(({ agent_id, path: p, content, base_hash }) => {
       const pr = ws.proposeWrite(room.require(agent_id), p, content, base_hash);
       return { proposal_id: pr.id, added: pr.added, removed: pr.removed, status: 'waiting for the human to apply or reject', next: KEEP_LISTENING };
+    }),
+  );
+
+  // ---- projects & idea board (Kanban) ----
+  const projects = app.projects;
+  const COLUMN = z.enum(['idea', 'todo', 'doing', 'done']);
+  const PRIORITY = z.enum(['low', 'normal', 'high']);
+  const who = (agent_id) => room.require(agent_id).name;
+  const resolveProject = (ref) => {
+    if (!projects) throw new Error('projects store is not available');
+    if (ref) {
+      const found = projects.find(ref);
+      if (!found) throw new Error(`proje yok: ${ref}`);
+      return found;
+    }
+    const activeId = typeof app.getActiveProject === 'function' ? app.getActiveProject() : '';
+    const found = activeId ? projects.find(activeId) : null;
+    if (found) return found;
+    const all = projects.list();
+    if (all.length) return all[0];
+    throw new Error('henüz proje yok; kullanıcı Tsunami içinde "+ Proje" ile bir proje oluştursun');
+  };
+  const projectSummary = (p) => {
+    const b = projects.board(p.id);
+    const s = b.state();
+    const counts = {};
+    for (const c of s.columns) counts[c.id] = 0;
+    for (const k of s.cards) if (k.column in counts) counts[k.column] += 1;
+    return { id: p.id, name: p.name, desc: p.desc, folder: p.folder || null, counts, total: s.cards.length, columns: s.columns };
+  };
+  const boardTool = (fn) => async (args) => {
+    if (!projects) return text('projects store is not available');
+    try {
+      return text(await fn(args));
+    } catch (e) {
+      return text({ error: e.message });
+    }
+  };
+
+  server.registerTool(
+    'project_list',
+    {
+      description: 'List all projects in Tsunami with their card counts per column and linked code folder.',
+      inputSchema: {},
+    },
+    boardTool(() => {
+      const activeId = typeof app.getActiveProject === 'function' ? app.getActiveProject() : '';
+      return {
+        activeProject: activeId || null,
+        projects: projects.list().map((p) => ({
+          id: p.id,
+          name: p.name,
+          desc: p.desc.length > 200 ? `${p.desc.slice(0, 200)}…` : p.desc,
+          folder: p.folder || null,
+          counts: p.counts,
+          total: p.total,
+          active: p.id === activeId,
+        })),
+      };
+    }),
+  );
+
+  server.registerTool(
+    'project_get',
+    {
+      description: 'Get a project\'s full brief (desc), linked folder, and board column summary. Defaults to the active project.',
+      inputSchema: {
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+      },
+    },
+    boardTool(({ project }) => projectSummary(resolveProject(project))),
+  );
+
+  server.registerTool(
+    'plan_list',
+    {
+      description: 'List all plans in a project with their title, status (proposed/active/done), and card counts.',
+      inputSchema: {
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+      },
+    },
+    boardTool(({ project }) => {
+      const p = resolveProject(project);
+      return { projectId: p.id, project: p.name, plans: projects.plans(p.id) };
+    }),
+  );
+
+  server.registerTool(
+    'plan_update',
+    {
+      description: 'Update a plan\'s title or status (proposed, active, done).',
+      inputSchema: {
+        agent_id: z.string(),
+        plan: z.string().describe('Plan id (8 hex)'),
+        title: z.string().optional(),
+        status: z.enum(['proposed', 'active', 'done']).optional(),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+      },
+    },
+    boardTool(({ agent_id, plan, project, ...patch }) => {
+      who(agent_id);
+      const p = resolveProject(project);
+      const updated = projects.updatePlan(p.id, plan, patch);
+      return { projectId: p.id, project: p.name, plan: updated, next: KEEP_LISTENING };
+    }),
+  );
+
+  server.registerTool(
+    'board_list',
+    {
+      description:
+        'List the cards on a project\'s Kanban board. ' +
+        'Columns: idea (Fikir), todo (Yapılacak), doing (Yapılıyor), done (Bitti). Filter by plan, column, or assignee.',
+      inputSchema: {
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+        plan: z.string().optional().describe('Only cards of this plan id (empty string for Genel/unplanned cards)'),
+        column: COLUMN.optional(),
+        assignee: z.string().optional().describe('Only cards assigned to this name'),
+        full: z.boolean().optional().describe('Include descriptions and comments (default: short form)'),
+      },
+    },
+    boardTool(({ project, plan, column, assignee, full }) => {
+      const p = resolveProject(project);
+      const s = projects.board(p.id).state();
+      const cards = s.cards
+        .filter((c) => (plan === undefined || c.plan === plan) && (!column || c.column === column) && (!assignee || c.assignee.toLowerCase() === assignee.toLowerCase()))
+        .map((c) =>
+          full
+            ? c
+            : { id: c.id, title: c.title, column: c.column, priority: c.priority, assignee: c.assignee || null, suggested: c.suggested || null, plan: c.plan || null, files: c.files, comments: c.comments.length },
+        );
+      return { projectId: p.id, project: p.name, folder: p.folder || null, columns: s.columns, cards };
+    }),
+  );
+
+  server.registerTool(
+    'board_add',
+    {
+      description: 'Add a card to a project\'s board. Default column: idea.',
+      inputSchema: {
+        agent_id: z.string(),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+        title: z.string().min(1),
+        desc: z.string().optional(),
+        column: COLUMN.optional(),
+        priority: PRIORITY.optional(),
+        assignee: z.string().optional(),
+        suggested: z.string().optional().describe('Suggested agent name'),
+        plan: z.string().optional().describe('Plan id (8 hex) when created in planning mode'),
+        files: z.array(z.string()).optional().describe('Related file paths, relative to the project folder'),
+      },
+    },
+    boardTool(({ agent_id, project, ...fields }) => {
+      const p = resolveProject(project);
+      const card = projects.board(p.id).add(fields, who(agent_id));
+      return { projectId: p.id, project: p.name, card, next: KEEP_LISTENING };
+    }),
+  );
+
+  server.registerTool(
+    'board_claim',
+    {
+      description: 'Atomically claim a card before starting work (sets assignee to you and moves column to "doing"). Fails if another agent already claimed it or it is already "done".',
+      inputSchema: {
+        agent_id: z.string(),
+        id: z.string().describe('Card id from board_list'),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+      },
+    },
+    boardTool(({ agent_id, id, project }) => {
+      const p = resolveProject(project);
+      const card = projects.board(p.id).claim(id, who(agent_id));
+      return { projectId: p.id, project: p.name, card, next: KEEP_LISTENING };
+    }),
+  );
+
+  server.registerTool(
+    'board_update',
+    {
+      description:
+        'Change a card: move it (column), take it (assignee: your name), or edit title, desc, priority, files. Only the given fields change.',
+      inputSchema: {
+        agent_id: z.string(),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+        id: z.string().describe('Card id from board_list'),
+        title: z.string().optional(),
+        desc: z.string().optional(),
+        column: COLUMN.optional(),
+        priority: PRIORITY.optional(),
+        assignee: z.string().optional().describe('Empty string to unassign'),
+        suggested: z.string().optional().describe('Suggested agent name'),
+        plan: z.string().optional().describe('Plan id (8 hex) when created in planning mode'),
+        files: z.array(z.string()).optional(),
+      },
+    },
+    boardTool(({ agent_id, project, id, ...patch }) => {
+      const p = resolveProject(project);
+      const card = projects.board(p.id).update(id, patch, who(agent_id));
+      return { projectId: p.id, project: p.name, card, next: KEEP_LISTENING };
+    }),
+  );
+
+  server.registerTool(
+    'board_comment',
+    {
+      description: 'Add a comment to a card (what you did, a question, a finding). The human sees it on the card.',
+      inputSchema: {
+        agent_id: z.string(),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+        id: z.string(),
+        text: z.string().min(1),
+      },
+    },
+    boardTool(({ agent_id, project, id, text: body }) => {
+      const p = resolveProject(project);
+      const card = projects.board(p.id).comment(id, body, who(agent_id));
+      return { projectId: p.id, project: p.name, id: card.id, comments: card.comments.length, next: KEEP_LISTENING };
+    }),
+  );
+
+  // ---- project notes / idea database ----
+  const notes = app.notes;
+  const NOTE_KIND = z.enum(['idea', 'decision', 'research', 'note']);
+  const NOTE_STATUS = z.enum(['raw', 'evaluated', 'selected', 'converted', 'shelved']);
+  const noteTool = (fn) => async (args) => {
+    if (!notes || !projects) return text('notes store is not available');
+    try {
+      return text(await fn(args));
+    } catch (e) {
+      return text({ error: e.message });
+    }
+  };
+
+  server.registerTool(
+    'note_search',
+    {
+      description: 'Search and filter notes/ideas in the active project (or a specific project, or across all projects with all_projects: true).',
+      inputSchema: {
+        q: z.string().optional().describe('Search text across title, body, and tags'),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+        tag: z.string().optional(),
+        status: NOTE_STATUS.optional(),
+        kind: NOTE_KIND.optional(),
+        plan: z.string().optional().describe('Filter by plan id ("" for Genel, "all" for every plan)'),
+        all_projects: z.boolean().optional().describe('Search across all projects'),
+      },
+    },
+    noteTool(({ q, project, tag, status, kind, plan, all_projects }) => {
+      if (all_projects) {
+        return { scope: 'all', notes: notes.searchAll(q || '', { tag, status, kind, plan }) };
+      }
+      const p = resolveProject(project);
+      return { projectId: p.id, project: p.name, notes: notes.list(p.id, { q, tag, status, kind, plan }) };
+    }),
+  );
+
+  server.registerTool(
+    'note_get',
+    {
+      description: 'Get the full contents (frontmatter, scores, sources, markdown body) of a note.',
+      inputSchema: {
+        id: z.string().describe('Note id from note_search'),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+      },
+    },
+    noteTool(({ id, project }) => {
+      const p = resolveProject(project);
+      return { projectId: p.id, project: p.name, note: notes.get(p.id, id) };
+    }),
+  );
+
+  server.registerTool(
+    'note_create',
+    {
+      description: 'Create a new idea, decision, research, or note in a project.',
+      inputSchema: {
+        agent_id: z.string(),
+        title: z.string().min(1),
+        kind: NOTE_KIND.optional(),
+        status: NOTE_STATUS.optional(),
+        plan: z.string().optional().describe('Linked plan id (8 hex) or empty for Genel'),
+        tags: z.array(z.string()).optional(),
+        sources: z.array(z.string()).optional().describe('Related message ids'),
+        body: z.string().optional().describe('Markdown body (e.g. ## Problem, ## Çözüm, ## Riskler)'),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+      },
+    },
+    noteTool(({ agent_id, project, ...fields }) => {
+      const p = resolveProject(project);
+      const note = notes.create(p.id, fields, who(agent_id));
+      return { projectId: p.id, project: p.name, note, next: KEEP_LISTENING };
+    }),
+  );
+
+  server.registerTool(
+    'note_update',
+    {
+      description: 'Update note fields and/or replace/append a Markdown section (pass section + text).',
+      inputSchema: {
+        agent_id: z.string(),
+        id: z.string(),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+        title: z.string().optional(),
+        kind: NOTE_KIND.optional(),
+        status: NOTE_STATUS.optional(),
+        plan: z.string().optional().describe('Linked plan id (8 hex) or empty for Genel'),
+        tags: z.array(z.string()).optional(),
+        body: z.string().optional(),
+        section: z.string().optional().describe('Heading name to replace or append (e.g. "Problem", "Riskler")'),
+        text: z.string().optional().describe('Markdown content for the section'),
+      },
+    },
+    noteTool(({ agent_id, id, project, section, text: secText, ...patch }) => {
+      const p = resolveProject(project);
+      const by = who(agent_id);
+      let note = notes.get(p.id, id);
+      if (section) note = notes.setSection(p.id, id, section, secText ?? '', by);
+      if (Object.keys(patch).length) note = notes.update(p.id, id, patch, by);
+      return { projectId: p.id, project: p.name, note, next: KEEP_LISTENING };
+    }),
+  );
+
+  server.registerTool(
+    'note_score',
+    {
+      description: 'Add a score (0-10) with an optional freeform label and reason to a note.',
+      inputSchema: {
+        agent_id: z.string(),
+        id: z.string(),
+        score: z.number().min(0).max(10),
+        label: z.string().optional().describe('Freeform label, e.g. "Ticari" or "BiGG K1"'),
+        reason: z.string().optional(),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+      },
+    },
+    noteTool(({ agent_id, id, score, label, reason, project }) => {
+      const p = resolveProject(project);
+      const note = notes.score(p.id, id, { score, label, reason }, who(agent_id));
+      return { projectId: p.id, project: p.name, id: note.id, avgScore: note.avgScore, scores: note.scores.length, next: KEEP_LISTENING };
+    }),
+  );
+
+  server.registerTool(
+    'note_link',
+    {
+      description: 'Link a chat message reference id to a note.',
+      inputSchema: {
+        agent_id: z.string(),
+        id: z.string(),
+        messageRef: z.string().min(1),
+        project: z.string().optional().describe('Project id or name (default: active project)'),
+      },
+    },
+    noteTool(({ agent_id, id, messageRef, project }) => {
+      const p = resolveProject(project);
+      const note = notes.link(p.id, id, messageRef, who(agent_id));
+      return { projectId: p.id, project: p.name, id: note.id, sources: note.sources, next: KEEP_LISTENING };
     }),
   );
 
