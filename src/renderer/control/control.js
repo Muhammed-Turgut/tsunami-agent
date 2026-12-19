@@ -2652,13 +2652,69 @@ function closeProjForm() {
   $('proj-form').hidden = true;
 }
 
-$('plan-btn').addEventListener('click', () => {
-  planMode = !planMode;
-  $('plan-btn').classList.toggle('on', planMode);
-  $('plan-btn').setAttribute('aria-pressed', String(planMode));
+// Work modes offered by the "+" button next to the mic. Add a mode here, then handle it in sendRoom.
+const MODES = [
+  { id: 'chat', label: 'Sohbet', hint: 'Mesajı odadaki ajanlara gönderir' },
+  { id: 'plan', label: 'Plan', hint: 'İsteği planlayıcı ajana gönderir, görevlere böler' },
+];
+let workMode = 'chat';
+
+function setWorkMode(id) {
+  workMode = MODES.some((m) => m.id === id) ? id : 'chat';
+  planMode = workMode === 'plan';
+  const cur = MODES.find((m) => m.id === workMode);
+  $('mode-chip').hidden = workMode === 'chat';
+  $('mode-chip-label').textContent = cur.label;
+  $('mode-btn').title = `Çalışma modu: ${cur.label}`;
+  for (const b of $('mode-menu').querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === workMode);
   updatePromptPlaceholder();
+}
+
+// The site view is a native layer drawn above the page, so hide it while the menu is open.
+function closeModeMenu() {
+  if ($('mode-menu').hidden) return;
+  $('mode-menu').hidden = true;
+  $('mode-btn').setAttribute('aria-expanded', 'false');
+  api.setCovered(!!cover);
+}
+
+$('mode-menu').replaceChildren(
+  ...MODES.map((m) => {
+    const b = el('button', null, m.label);
+    b.type = 'button';
+    b.dataset.mode = m.id;
+    b.setAttribute('role', 'menuitemradio');
+    b.append(el('small', null, m.hint));
+    b.addEventListener('click', () => {
+      setWorkMode(m.id);
+      closeModeMenu();
+      promptEl.focus();
+    });
+    return b;
+  }),
+);
+$('mode-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!$('mode-menu').hidden) return closeModeMenu();
+  api.setCovered(true);
+  $('mode-menu').hidden = false;
+  $('mode-btn').setAttribute('aria-expanded', 'true');
+  $('mode-menu').querySelector('button.on, button')?.focus();
+});
+$('mode-clear').addEventListener('click', () => {
+  setWorkMode('chat');
   promptEl.focus();
 });
+document.addEventListener('click', (e) => {
+  if (!$('mode-menu').hidden && !e.target.closest('.mode-wrap')) closeModeMenu();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('mode-menu').hidden) {
+    closeModeMenu();
+    $('mode-btn').focus();
+  }
+});
+setWorkMode('chat');
 
 $('board-pick').addEventListener('click', () => {
   const form = $('proj-form');

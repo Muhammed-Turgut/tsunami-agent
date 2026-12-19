@@ -494,9 +494,18 @@
       <button id="attach-btn" class="icon attach-btn" type="button" title="Dosya veya resim ekle (sürükle-bırak / Ctrl+V)" aria-label="Dosya ekle">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.6l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.5 3.5 0 0 1 5 5l-9.2 9.2a1.5 1.5 0 0 1-2.1-2.1l8.5-8.5"/></svg>
       </button>
-      <button id="plan-btn" class="ghost plan-btn" type="button" aria-pressed="false" title="Planlama modu: isteği planlayıcı ajana gönderir">Plan</button>
       <textarea id="prompt" rows="1" placeholder="Mesaj yaz…"></textarea>
       <div class="actions">
+        <span id="mode-chip" class="mode-chip" hidden>
+          <span id="mode-chip-label"></span>
+          <button id="mode-clear" type="button" title="Sohbet moduna dön" aria-label="Moddan çık">×</button>
+        </span>
+        <div class="mode-wrap">
+          <button id="mode-btn" class="icon mode-btn" type="button" title="Çalışma modu seç" aria-label="Çalışma modu" aria-haspopup="menu" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <div id="mode-menu" class="mode-menu" role="menu" hidden></div>
+        </div>
         <button id="mic-btn" class="icon mic-btn" type="button" title="Sesle yaz (Ctrl+Shift+M): konuş, bitince tekrar bas" aria-label="Sesle yaz" aria-pressed="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
         </button>
