@@ -343,7 +343,7 @@ function openSplash() {
   const win = splash;
   win.once('ready-to-show', () => win.show());
   return win
-    .loadFile(path.join(__dirname, '../renderer/splash/index.html'))
+    .loadFile(path.join(__dirname, '../renderer/splash/index.html'), { query: { theme: effectiveTheme() } })
     .then(() => win.webContents.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))'))
     .catch(() => {}); // closed or failed while loading: carry on without it
 }
@@ -679,6 +679,12 @@ function registerIpc() {
   ipcMain.handle('history:search', (_e, query) => memory.search(query, { limit: 200 }));
   ipcMain.handle('history:thread', (_e, id) => memory.thread(id));
   ipcMain.handle('history:stats', () => memory.stats());
+  ipcMain.handle('history:delete', (_e, id) => {
+    if (!fromControl(_e)) return false;
+    const ok = memory.deleteSession(String(id || ''));
+    if (ok && control && !control.isDestroyed()) control.webContents.send('history:changed');
+    return ok;
+  });
   // Attachments: files from drag and drop / paste (a path, or bytes when there is no file), or picked in a dialog.
   ipcMain.handle('att:add', (_e, items) => {
     const out = [];

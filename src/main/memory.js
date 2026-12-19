@@ -653,6 +653,31 @@ class Memory {
     return true;
   }
 
+  // Deletes a session with all its messages, then rewrites graph.jsonl without them.
+  // Deleting the current session starts a fresh one. Returns false if no such session.
+  deleteSession(sessionId) {
+    if (this.nodes.get(sessionId)?.kind !== 'session') return false;
+    const msgIds = new Set(this.edgesIn(sessionId, 'IN'));
+    for (const id of msgIds) {
+      const m = this.nodes.get(id);
+      if (m?.ref) this.refs.delete(m.ref);
+      this.textFold.delete(id);
+      this.nodes.delete(id);
+    }
+    this.chatIds = this.chatIds.filter((id) => !msgIds.has(id));
+    this.nodes.delete(sessionId);
+    this.sessionIds.delete(sessionId);
+    if (sessionId === this.session) this.newSession();
+    else if (msgIds.has(this.last)) this.last = null;
+    this.cleanupLoadedGraph(); // drops the edges and participants left without messages
+    this.compact();
+    // compact() keeps the previous file as .bak; replace it so the deleted chat is not left there.
+    try {
+      if (fs.existsSync(this.file)) fs.copyFileSync(this.file, `${this.file}.bak`);
+    } catch {}
+    return true;
+  }
+
   stats() {
     let participants = 0;
     let activeSessions = 0;

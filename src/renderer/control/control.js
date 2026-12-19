@@ -872,7 +872,16 @@ async function loadHistoryList() {
     }
     meta.append(el('span', null, `${fmtTime(s.lastAt)} · ${s.count} mesaj`));
     if (s.current) meta.append(el('span', 'now', '· şimdi'));
-    item.append(el('div', 'pre', s.preview || '(boş)'), meta);
+    const del = el('button', 'icon session-del');
+    del.type = 'button';
+    del.title = 'Sohbeti sil';
+    del.setAttribute('aria-label', 'Sohbeti sil');
+    del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteSession(s);
+    });
+    item.append(el('div', 'pre', s.preview || '(boş)'), meta, del);
     item.addEventListener('click', () => {
       histSearchEl.value = '';
       openSession(s.id, s);
@@ -881,6 +890,22 @@ async function loadHistoryList() {
   }
   histSessionsEl.replaceChildren(...(nodes.length ? nodes : [el('div', 'group', 'Henüz kayıtlı mesaj yok')]));
   $('hist-stats').textContent = `${stats.messages} mesaj · ${stats.sessions} oturum · ${stats.edges} bağ`;
+}
+
+async function deleteSession(s) {
+  const name = s.preview ? `"${s.preview.slice(0, 60)}"` : 'Bu sohbet';
+  if (!confirm(`${name} (${s.count} mesaj) kalıcı olarak silinsin mi? Bu geri alınamaz.`)) return;
+  const ok = await api.historyDelete(s.id).catch(() => false);
+  if (!ok) {
+    statusEl.textContent = 'Sohbet silinemedi.';
+    return;
+  }
+  if (histSession === s.id) {
+    markSession(null, null);
+    if (cover === 'history' && histMode === 'session') setCover(null);
+  }
+  statusEl.textContent = 'Sohbet silindi.';
+  loadHistoryList();
 }
 
 async function openSession(id, info = null, { keepScroll = false, focusId = null } = {}) {

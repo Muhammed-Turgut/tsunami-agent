@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('agentRoom', {
   historySearch: (q) => ipcRenderer.invoke('history:search', q),
   historyThread: (id) => ipcRenderer.invoke('history:thread', id),
   historyStats: () => ipcRenderer.invoke('history:stats'),
+  historyDelete: (id) => ipcRenderer.invoke('history:delete', id),
   wsState: () => ipcRenderer.invoke('ws:state'),
   wsOpen: () => ipcRenderer.invoke('ws:open'),
   wsClose: (file) => ipcRenderer.invoke('ws:close', file),

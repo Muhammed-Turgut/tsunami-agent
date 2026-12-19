@@ -239,7 +239,11 @@ html[data-theme='light'] .panel { background: #ffffff; }
 /* History list */
 .group { margin: 12px 8px 4px; font-size: 11px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: 0.05em; }
 .group:first-child { margin-top: 0; }
-.session { padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+.session { position: relative; padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+button.icon.session-del { position: absolute; top: 50%; right: 6px; transform: translateY(-50%); width: 26px; height: 26px; border-radius: 6px; color: var(--muted); background: var(--hover); display: none; }
+.session:hover button.icon.session-del, button.icon.session-del:focus-visible { display: grid; }
+button.icon.session-del:hover { color: var(--danger); }
+button.icon.session-del svg { width: 15px; height: 15px; }
 .session:hover { background: var(--hover); }
 .session.on { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line-2); }
 .session .pre { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13.5px; }
