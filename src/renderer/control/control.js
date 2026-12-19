@@ -206,6 +206,7 @@ function setCover(next) {
   // Keep the bottom chat composer visible when viewing a shared file so you can talk to agents while inspecting code/diffs.
   document.body.classList.toggle('covered', cover === 'history' || cover === 'settings');
   document.body.classList.toggle('settings', cover === 'settings');
+  if (cover === 'settings') loadTrash();
   document.body.classList.toggle('file-open', cover === 'file');
   if (cover !== 'history') markSession(null);
   if (typeof renderWsFiles === 'function') renderWsFiles();
@@ -1334,6 +1335,56 @@ bind('set-dictation-preload', 'change', (e) => ({ dictationPreload: e.checked })
 bind('set-voice-engine', 'change', (e) => ({ voiceEngine: e.value }));
 bind('set-planner', 'change', (e) => ({ planner: e.value }));
 $('set-open-folder').addEventListener('click', () => api.openDataFolder());
+
+// ---- Settings > Çöp kutusu: deleted projects and notes ----
+
+function renderTrash(items) {
+  const listEl = $('trash-list');
+  $('trash-empty').disabled = !items.length;
+  if (!items.length) {
+    listEl.replaceChildren(el('div', 'trash-none', 'Çöp kutusu boş.'));
+    return;
+  }
+  listEl.replaceChildren(
+    ...items.map((it) => {
+      const row = el('div', 'trash-item');
+      const info = el('div', 'trash-info');
+      info.append(el('div', 'trash-name', it.name));
+      const where = it.kind === 'project' ? 'Proje' : `Not · ${it.projectName}`;
+      info.append(el('small', null, `${where} · silindi ${fmtDate(it.deletedAt)}`));
+      const restore = el('button', null, 'Geri yükle');
+      restore.type = 'button';
+      restore.addEventListener('click', () => trashAction(api.trash.restore(it.kind, it.key, it.projectId), `"${it.name}" geri yüklendi.`));
+      const purge = el('button', 'danger-btn', 'Kalıcı sil');
+      purge.type = 'button';
+      purge.addEventListener('click', () => {
+        if (!confirm(`"${it.name}" kalıcı olarak silinsin mi? Bu geri alınamaz.`)) return;
+        trashAction(api.trash.purge(it.kind, it.key, it.projectId), `"${it.name}" kalıcı olarak silindi.`);
+      });
+      row.append(info, restore, purge);
+      return row;
+    }),
+  );
+}
+
+async function loadTrash() {
+  if (!api.trash) return;
+  renderTrash(await api.trash.list().catch(() => []));
+}
+
+async function trashAction(promise, okText) {
+  const res = await promise.catch((e) => ({ ok: false, error: e.message }));
+  if (res?.items) renderTrash(res.items);
+  statusEl.textContent = res?.ok ? okText : `Çöp kutusu: ${res?.error || 'işlem yapılamadı'}`;
+  if (!res?.ok) alert(res?.error || 'İşlem yapılamadı.');
+}
+
+$('trash-empty').addEventListener('click', () => {
+  const n = $('trash-list').querySelectorAll('.trash-item').length;
+  if (!n || !confirm(`Çöp kutusundaki ${n} öğe kalıcı olarak silinsin mi? Bu geri alınamaz.`)) return;
+  trashAction(api.trash.empty(), 'Çöp kutusu boşaltıldı.');
+});
+window.addEventListener('focus', () => cover === 'settings' && loadTrash());
 $('toggle-theme')?.addEventListener('click', () => {
   const cur = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
   api.setSettings({ theme: cur === 'light' ? 'dark' : 'light' });

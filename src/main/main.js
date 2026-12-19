@@ -18,6 +18,7 @@ const { Workspace } = require('./workspace');
 const { columnTitle, COLUMNS } = require('./board');
 const { Projects } = require('./projects');
 const { Notes } = require('./notes');
+const { Trash } = require('./trash');
 const { Attachments } = require('./attachments');
 const { Voice } = require('./voice');
 const { Dictation } = require('./dictation');
@@ -446,6 +447,24 @@ function registerIpc() {
     if (control && !control.isDestroyed()) control.webContents.send('history:changed');
     return { id: msg.id, recipients: Object.keys(msg.deliveries).length };
   });
+  // Trash (Ayarlar > Çöp kutusu): deleted projects and notes. Settings may be in its own window.
+  const fromUi = (e) => fromControl(e) || (!!settingsWin && !settingsWin.isDestroyed() && e.sender === settingsWin.webContents);
+  const trashCall = (fn) => (_e, ...args) => {
+    if (!fromUi(_e)) return null;
+    try {
+      const trash = new Trash(projects);
+      const extra = fn(trash, ...args);
+      pushBoard();
+      notes.emit('change', settings.get().activeProject || '');
+      return { ok: true, ...(extra && typeof extra === 'object' ? extra : {}), items: trash.list() };
+    } catch (e) {
+      return { ok: false, error: e.message, items: new Trash(projects).list() };
+    }
+  };
+  ipcMain.handle('trash:list', (_e) => (fromUi(_e) ? new Trash(projects).list() : []));
+  ipcMain.handle('trash:restore', trashCall((trash, kind, key, projectId) => trash.restore(kind, key, projectId)));
+  ipcMain.handle('trash:purge', trashCall((trash, kind, key, projectId) => trash.purge(kind, key, projectId)));
+  ipcMain.handle('trash:empty', trashCall((trash) => ({ removed: trash.empty() })));
   // Projects & idea board (Projeler / Fikirler): human edits here, agents through project_* / board_* MCP tools.
   const projectCall = (fn) => (_e, ...args) => {
     if (!fromControl(_e)) return null;

@@ -5,7 +5,7 @@
   const canvas = document.getElementById('frame');
   const ctx = canvas.getContext('2d');
 
-  const RADIUS = 10;
+  const RADIUS = 0; // square corners
   const GLOW = 10;
   const FRAME_MS = 33;
   let SPIN = 0.6; // radians per second (settings: frameSpeed)

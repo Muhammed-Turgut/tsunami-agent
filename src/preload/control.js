@@ -69,6 +69,12 @@ contextBridge.exposeInMainWorld('agentRoom', {
   historyThread: (id) => ipcRenderer.invoke('history:thread', id),
   historyStats: () => ipcRenderer.invoke('history:stats'),
   historyDelete: (id) => ipcRenderer.invoke('history:delete', id),
+  trash: {
+    list: () => ipcRenderer.invoke('trash:list'),
+    restore: (kind, key, projectId) => ipcRenderer.invoke('trash:restore', kind, key, projectId),
+    purge: (kind, key, projectId) => ipcRenderer.invoke('trash:purge', kind, key, projectId),
+    empty: () => ipcRenderer.invoke('trash:empty'),
+  },
   wsState: () => ipcRenderer.invoke('ws:state'),
   wsOpen: () => ipcRenderer.invoke('ws:open'),
   wsClose: (file) => ipcRenderer.invoke('ws:close', file),
