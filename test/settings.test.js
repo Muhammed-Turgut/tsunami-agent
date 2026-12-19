@@ -43,3 +43,10 @@ test('planner trims string and defaults to empty', () => {
   assert.strictEqual(makeSettings({ planner: '  Claude Code  ' }).get().planner, 'Claude Code');
   assert.strictEqual(makeSettings({ planner: 123 }).get().planner, '');
 });
+
+test('theme accepts system, dark, light and defaults to system', () => {
+  assert.strictEqual(makeSettings({}).get().theme, 'system');
+  assert.strictEqual(makeSettings({ theme: 'dark' }).get().theme, 'dark');
+  assert.strictEqual(makeSettings({ theme: 'light' }).get().theme, 'light');
+  assert.strictEqual(makeSettings({ theme: 'sepia' }).get().theme, 'system');
+});

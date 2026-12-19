@@ -4,6 +4,7 @@ const path = require('path');
 
 const DEFAULTS = {
   opacity: 1, // 0.6 .. 1
+  theme: 'system', // 'system' | 'dark' | 'light'
   frame: true, // colored frame around the open tab
   frameWidth: 6, // px, 4 .. 12
   frameSpeed: 0.6, // radians per second, 0 .. 2
@@ -52,6 +53,7 @@ function clean(v) {
   if (boardFolders.length > MAX_RECENT) boardFolders.length = MAX_RECENT;
   return {
     opacity: Math.round(num(v.opacity, 0.6, 1, DEFAULTS.opacity) * 100) / 100,
+    theme: ['system', 'dark', 'light'].includes(v.theme) ? v.theme : 'system',
     frame: v.frame !== false,
     frameWidth: Math.round(num(v.frameWidth, 4, 12, DEFAULTS.frameWidth)),
     frameSpeed: Math.round(num(v.frameSpeed, 0, 2, DEFAULTS.frameSpeed) * 10) / 10,

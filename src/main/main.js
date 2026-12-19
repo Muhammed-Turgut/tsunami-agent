@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, dialog, shell } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, dialog, shell, nativeTheme } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { randomBytes } = require('crypto');
@@ -120,8 +120,16 @@ function setOpacity(value) {
 }
 
 // Saves a change and applies it everywhere: site views, memory, and the control page.
+function effectiveTheme() {
+  const t = settings?.get().theme || 'system';
+  return t === 'light' || t === 'dark' ? t : nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+}
+function winBg() {
+  return effectiveTheme() === 'light' ? '#f7f8fa' : '#111214';
+}
 function applySettings(patch = {}) {
   const s = settings.set(patch);
+  const out = { ...s, effectiveTheme: effectiveTheme() };
   if (!WIN) web.setOpacity(s.opacity);
   web.setFrame(s.frameWidth);
   memory.enabled = s.history;
@@ -130,13 +138,16 @@ function applySettings(patch = {}) {
   if (s.voiceEngine !== voice.engine) voice.setEngine(s.voiceEngine); // before enabling, so the right worker starts
   if (s.voiceEnabled !== voice.enabled) voice.setEnabled(s.voiceEnabled);
   if (control && !control.isDestroyed()) {
-    control.webContents.send('settings:changed', s);
-    if (WIN) control.setOpacity(s.opacity);
-    else control.webContents.send('opacity:changed', s.opacity);
+    control.webContents.send('settings:changed', out);
+    if (WIN) {
+      control.setOpacity(s.opacity);
+      control.setBackgroundColor?.(winBg());
+    } else control.webContents.send('opacity:changed', s.opacity);
   }
-  toSettingsWin('settings:changed', s);
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.setBackgroundColor?.(winBg());
+  toSettingsWin('settings:changed', out);
   pushFrame();
-  return s;
+  return out;
 }
 
 // Every file opened in Tsunami goes to the top of "Son açılanlar" in the side panel.
@@ -288,7 +299,7 @@ function openSettingsWindow(focus = '') {
     title: 'Tsunami: Ayarlar',
     icon: APP_ICON,
     frame: false, // same top bar and window buttons as the main window (control.css #top)
-    backgroundColor: '#111214',
+    backgroundColor: winBg(),
     webPreferences: { preload: path.join(__dirname, '../preload/control.js') },
   });
   settingsWin.removeMenu();
@@ -315,7 +326,7 @@ function openSplash() {
     title: 'Tsunami',
     icon: APP_ICON,
     frame: false,
-    backgroundColor: '#111214',
+    backgroundColor: winBg(),
     webPreferences: { backgroundThrottling: false },
   });
   splash.removeMenu();
@@ -349,7 +360,7 @@ function createControl() {
     // Transparent so the bars can be see-through; the site views stay opaque.
     // Not on Windows: a transparent window there cannot be resized, snapped or restored from maximized.
     transparent: !WIN,
-    backgroundColor: WIN ? '#111214' : '#00000000',
+    backgroundColor: WIN ? winBg() : '#00000000',
     webPreferences: { preload: path.join(__dirname, '../preload/control.js') },
   });
   // No File/Edit/View/Window/Help bar.
@@ -398,7 +409,7 @@ function registerIpc() {
     else if (action === 'close') w.close();
   });
   ipcMain.handle('opacity:set', (_e, value) => setOpacity(value));
-  ipcMain.handle('settings:get', () => ({ ...settings.get(), mcpUrl, mcpError, dataDir: app.getPath('userData') }));
+  ipcMain.handle('settings:get', () => ({ ...settings.get(), effectiveTheme: effectiveTheme(), mcpUrl, mcpError, dataDir: app.getPath('userData') }));
   ipcMain.handle('settings:set', (_e, patch) => applySettings(patch));
   // History or settings covers the center: the site view (drawn above the page) must hide.
   ipcMain.handle('view:covered', (_e, covered) => {
@@ -601,22 +612,23 @@ function registerIpc() {
     const pref = (settings?.get().planner || '').trim().toLowerCase();
     return (pref && agents.find((a) => a.name.toLowerCase() === pref)) || agents.find((a) => a.client === 'claude-code') || agents[0];
   };
-  ipcMain.handle('plan:start', (_e, text) => {
+  ipcMain.handle('plan:start', (_e, text, attachmentIds) => {
     if (!fromControl(_e)) return null;
     try {
       const body = String(text ?? '').trim();
-      if (!body) throw new Error('plan metni boş');
+      const atts = (Array.isArray(attachmentIds) ? attachmentIds : []).map((id) => attachments.public(attachments.get(id)));
+      if (!body && !atts.length) throw new Error('plan metni boş');
       const proj = activeProject();
       if (!proj) throw new Error('önce bir proje seç');
       const planner = findPlanner();
       if (!planner) throw new Error('odada planlayıcı ajan yok');
-      const plan = projects.createPlan(proj.id, { title: body.slice(0, 50), request: body });
+      const plan = projects.createPlan(proj.id, { title: (body || 'Ekli plan').slice(0, 50), request: body });
       const prompt = [
         `🧭 PLANLAMA MODU · Proje: ${proj.name} (${proj.id}) · plan: ${plan.id}`,
-        `İstek: ${body}`,
+        `İstek: ${body || '(eklere bak)'}`,
         `Kod yazma. İsteği küçük, bağımsız görevlere böl. Uygun kısa bir ad ver: plan_update ile title ayarla. Plan için önemli fikir/kararları note_create ile plan:'${plan.id}' vererek kaydet. Her görev için board_add çağır: project:'${proj.id}', column:'idea', plan:'${plan.id}', title, desc (ne yapılacak + kabul kriteri), priority, suggested (önerilen ajan), files. Bitince room_turn reply ile kısa plan özeti yaz.`,
       ].join('\n');
-      room.post('user', prompt, { to: [planner.id] });
+      room.post('user', prompt, { to: [planner.id], attachments: atts });
       return { ok: true, planId: plan.id, planner: planner.name, ...boardView() };
     } catch (e) {
       return { ok: false, error: e.message };
@@ -825,6 +837,9 @@ app.whenReady().then(async () => {
   usage = new Usage(app.getPath('userData'));
   attachments = new Attachments(path.join(app.getPath('userData'), 'attachments'));
   room.on('usage', (agent, u) => usage.report(agent, u) && pushRoom());
+  nativeTheme.on('updated', () => {
+    if (settings?.get().theme === 'system') applySettings();
+  });
   workspace.on('change', () => control && !control.isDestroyed() && control.webContents.send('ws:update', workspace.state()));
   workspace.on('proposal', (p) => room.system(`${p.agent}, ${p.name} için düzenleme önerdi (+${p.added} −${p.removed}). Onayın bekleniyor.`));
   workspace.on('resolved', (p, how) => {

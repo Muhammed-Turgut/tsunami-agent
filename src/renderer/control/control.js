@@ -541,38 +541,59 @@ function renderPlannerSelect() {
   sel.value = names.find((n) => n.toLowerCase() === savedPlanner.toLowerCase()) ?? '';
 }
 
+let roomSending = false;
+
 async function sendRoom(text) {
-  if (planMode) {
-    if (!text) return;
-    const res = await api.plan.start(text);
-    if (!res?.ok) {
-      statusEl.textContent = res?.error || 'Planlama başlatılamadı.';
-      return;
-    }
-    statusEl.textContent = `Planlama başlatıldı (plan: ${res.planId}, planlayıcı: ${res.planner}).`;
-    activePlan = res.planId;
-    renderBoard(res);
-    setCover('board');
-    setProjTab('board');
-    promptEl.value = '';
-    paintPrompt();
-    return;
-  }
-  const hasAtt = typeof pendingAttachmentIds === 'function' && pendingAttachmentIds().length;
-  if (!text && !hasAtt) return;
-  if (!roomState.agents.length) {
+  if (roomSending) return;
+  const savedAtts = Array.isArray(pendingAtts) ? pendingAtts.slice() : [];
+  const attIds = savedAtts.map((a) => a.id);
+  if (!text && !attIds.length) return;
+  if (!planMode && !roomState.agents.length) {
     statusEl.textContent = 'Odada ajan yok. Sağ panelden bir ajanı bağla ve davet metnini ona yapıştır.';
     return;
   }
-  const { ids } = parseMentions(text);
-  // Attachments picked in the composer (UI in the Workspace/attachments section).
-  const attIds = typeof pendingAttachmentIds === 'function' ? pendingAttachmentIds() : [];
-  const res = await api.postRoom(text, ids, attIds);
-  if (attIds.length && typeof clearPendingAttachments === 'function') clearPendingAttachments();
-  const who = ids.map((id) => roomState.agents.find((a) => a.id === id)?.name).filter(Boolean);
-  statusEl.textContent = who.length ? `${who.join(', ')} ajanına özel gönderildi.` : `${res.recipients} ajana gönderildi.`;
+  const savedText = promptEl.value;
+  const restoreComposer = () => {
+    if (!promptEl.value && savedText) {
+      promptEl.value = savedText;
+      paintPrompt();
+    }
+    if (savedAtts.length && !pendingAtts.length && typeof renderPendingAttachments === 'function') {
+      pendingAtts = savedAtts;
+      renderPendingAttachments();
+    }
+  };
+  roomSending = true;
+  sendBtn.disabled = true;
   promptEl.value = '';
   paintPrompt();
+  if (attIds.length && typeof clearPendingAttachments === 'function') clearPendingAttachments();
+  try {
+    if (planMode) {
+      const res = await api.plan.start(text, attIds);
+      if (!res?.ok) {
+        restoreComposer();
+        statusEl.textContent = res?.error || 'Planlama başlatılamadı.';
+        return;
+      }
+      statusEl.textContent = `Planlama başlatıldı (plan: ${res.planId}, planlayıcı: ${res.planner}).`;
+      activePlan = res.planId;
+      renderBoard(res);
+      setCover('board');
+      setProjTab('board');
+      return;
+    }
+    const { ids } = parseMentions(text);
+    const res = await api.postRoom(text, ids, attIds);
+    const who = ids.map((id) => roomState.agents.find((a) => a.id === id)?.name).filter(Boolean);
+    statusEl.textContent = who.length ? `${who.join(', ')} ajanına özel gönderildi.` : `${res.recipients} ajana gönderildi.`;
+  } catch (e) {
+    restoreComposer();
+    statusEl.textContent = e?.message || 'Mesaj gönderilemedi.';
+  } finally {
+    roomSending = false;
+    sendBtn.disabled = false;
+  }
 }
 
 function renderAgents() {
@@ -1043,6 +1064,17 @@ $('resume-send').addEventListener('click', async () => {
 
 function showSettings(s) {
   settingsNow = s;
+  const effTheme = s.effectiveTheme || (s.theme === 'light' ? 'light' : 'dark');
+  document.documentElement.dataset.theme = effTheme;
+  const segTheme = $('set-theme');
+  if (segTheme) {
+    for (const b of segTheme.querySelectorAll('button')) b.classList.toggle('on', b.dataset.theme === (s.theme || 'system'));
+  }
+  const tBtn = $('toggle-theme');
+  if (tBtn) {
+    const label = s.theme === 'system' ? `Sistem (${effTheme === 'light' ? 'Açık' : 'Koyu'})` : effTheme === 'light' ? 'Açık' : 'Koyu';
+    tBtn.title = `Tema: ${label} · tık: koyu/açık, sağ tık: sistem`;
+  }
   if (Array.isArray(s.recentFiles)) {
     recentFiles = s.recentFiles;
     renderRecent();
@@ -1277,6 +1309,17 @@ bind('set-dictation-preload', 'change', (e) => ({ dictationPreload: e.checked })
 bind('set-voice-engine', 'change', (e) => ({ voiceEngine: e.value }));
 bind('set-planner', 'change', (e) => ({ planner: e.value }));
 $('set-open-folder').addEventListener('click', () => api.openDataFolder());
+$('toggle-theme')?.addEventListener('click', () => {
+  const cur = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  api.setSettings({ theme: cur === 'light' ? 'dark' : 'light' });
+});
+$('toggle-theme')?.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  api.setSettings({ theme: 'system' });
+});
+for (const b of $('set-theme')?.querySelectorAll('button') || []) {
+  b.addEventListener('click', () => api.setSettings({ theme: b.dataset.theme }));
+}
 
 api.onSettings(showSettings);
 

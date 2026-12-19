@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('agentRoom', {
     remove: (id) => ipcRenderer.invoke('board:remove', id),
   },
   plan: {
-    start: (text) => ipcRenderer.invoke('plan:start', text),
+    start: (text, attachmentIds) => ipcRenderer.invoke('plan:start', text, attachmentIds),
     update: (planId, patch) => ipcRenderer.invoke('plan:update', planId, patch),
     approve: (planId) => ipcRenderer.invoke('plan:approve', planId),
     reject: (planId) => ipcRenderer.invoke('plan:reject', planId),

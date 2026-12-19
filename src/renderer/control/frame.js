@@ -24,18 +24,23 @@
     return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--frame')) || 6;
   }
 
-  function lighten(hex, amount) {
+  function adjust(hex, amount, toLight) {
     const n = parseInt(hex.slice(1), 16);
+    const target = toLight ? 255 : 0;
     const ch = (shift) => {
       const v = (n >> shift) & 255;
-      return Math.round(v + (255 - v) * amount);
+      return Math.round(v + (target - v) * amount);
     };
     return `rgb(${ch(16)}, ${ch(8)}, ${ch(0)})`;
   }
 
-  // One color alone would not show movement, so pair it with a lighter tint.
+  function isLight() {
+    return document.documentElement.dataset.theme === 'light';
+  }
+
+  // One color alone would not show movement, so pair it with a lighter (dark theme) or darker (light theme) tint.
   function toStops(colors) {
-    if (colors.length === 1) return [colors[0], lighten(colors[0], 0.45)];
+    if (colors.length === 1) return [colors[0], adjust(colors[0], isLight() ? 0.32 : 0.45, !isLight())];
     return colors;
   }
 
@@ -81,7 +86,7 @@
     syncGlow();
     ctx.clearRect(0, 0, w, h);
     ctx.lineWidth = Math.max(2, gap() - 2);
-    ctx.shadowBlur = GLOW;
+    ctx.shadowBlur = isLight() ? 5 : GLOW;
     if (mix < 1) strokeBorder(prevStops, 1 - mix);
     strokeBorder(stops, mix);
   }

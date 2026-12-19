@@ -1,4 +1,7 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #111214; cursor: default; user-select: none; }
+@media (prefers-color-scheme: light) {
+  html, body { background: #f7f8fa; }
+}
 #logo {
   position: absolute; left: 50%; top: 50%; width: 160px; border-radius: 24px;
   transform: translate(-50%, -50%);
